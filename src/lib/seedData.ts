@@ -89,6 +89,14 @@ export async function seedSampleData() {
   await db.transactions.bulkAdd(transactions);
 }
 
+function roundToTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100 || 0;
+}
+
+function randomExpense(min: number, spread: number): number {
+  return -roundToTwoDecimals(min + Math.random() * spread);
+}
+
 function generateTransactions() {
   const transactions: any[] = [];
   const now = new Date();
@@ -102,7 +110,6 @@ function generateTransactions() {
   while (currentDate <= now) {
     const year = currentDate.getFullYear();
     const month = currentDate.getMonth() + 1;
-    const dateStr = `${year}-${String(month).padStart(2, '0')}-01`;
     const getDayStr = (day: number) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
     // Monthly Salary
@@ -112,7 +119,7 @@ function generateTransactions() {
     transactions.push({ id: id++, description: "Apartment Rent", amount: -1600, date: getDayStr(2), account_id: 4, category_id: 26, updated_at: Date.now() });
 
     // Electric & Water (random amount)
-    transactions.push({ id: id++, description: "Electric & Water", amount: -(100 + Math.random() * 50), date: getDayStr(Math.floor(Math.random() * 20) + 1), account_id: 4, category_id: 26, updated_at: Date.now() });
+    transactions.push({ id: id++, description: "Electric & Water", amount: randomExpense(100, 50), date: getDayStr(Math.floor(Math.random() * 20) + 1), account_id: 4, category_id: 26, updated_at: Date.now() });
 
     // Internet Provider
     transactions.push({ id: id++, description: "Internet Provider", amount: -70, date: getDayStr(15), account_id: 4, category_id: 20, updated_at: Date.now() });
@@ -121,16 +128,16 @@ function generateTransactions() {
     for (let i = 0; i < 4; i++) {
         const randDay = Math.floor(Math.random() * 7) + 1 + (i * 7);
         if (randDay <= 28) {
-            transactions.push({ id: id++, description: "Supermarket", amount: -(60 + Math.random() * 60), date: getDayStr(randDay), account_id: 4, category_id: 6, updated_at: Date.now() });
+            transactions.push({ id: id++, description: "Supermarket", amount: randomExpense(60, 60), date: getDayStr(randDay), account_id: 4, category_id: 6, updated_at: Date.now() });
         }
     }
 
     // Gas Station
-    transactions.push({ id: id++, description: "Gas Station", amount: -(40 + Math.random() * 30), date: getDayStr(Math.floor(Math.random() * 20) + 1), account_id: 4, category_id: 21, updated_at: Date.now() });
+    transactions.push({ id: id++, description: "Gas Station", amount: randomExpense(40, 30), date: getDayStr(Math.floor(Math.random() * 20) + 1), account_id: 4, category_id: 21, updated_at: Date.now() });
 
     // Restaurants / Bars
-    transactions.push({ id: id++, description: "Burger Joint", amount: -(20 + Math.random() * 30), date: getDayStr(Math.floor(Math.random() * 28) + 1), account_id: 4, category_id: 27, updated_at: Date.now() });
-    transactions.push({ id: id++, description: "Local Restaurant", amount: -(40 + Math.random() * 40), date: getDayStr(Math.floor(Math.random() * 28) + 1), account_id: 4, category_id: 27, updated_at: Date.now() });
+    transactions.push({ id: id++, description: "Burger Joint", amount: randomExpense(20, 30), date: getDayStr(Math.floor(Math.random() * 28) + 1), account_id: 4, category_id: 27, updated_at: Date.now() });
+    transactions.push({ id: id++, description: "Local Restaurant", amount: randomExpense(40, 40), date: getDayStr(Math.floor(Math.random() * 28) + 1), account_id: 4, category_id: 27, updated_at: Date.now() });
 
     // Streaming Services
     transactions.push({ id: id++, description: "Streaming Services", amount: -25.98, date: getDayStr(12), account_id: 4, category_id: 35, updated_at: Date.now() });
