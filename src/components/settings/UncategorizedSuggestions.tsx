@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Sparkles, X, CheckCircle2, Search } from 'lucide-react';
-import { db, type Category, type CategoryRule } from '../../db';
+import { db, type Category, type CategoryRule, type Transaction } from '../../db';
 import { extractDescriptionGroup } from '../../lib/reportingUtils';
 import { categorizeDescription } from '../../lib/categorization';
 import { formatAmount } from '../../lib/formatters';
@@ -40,7 +40,7 @@ export function UncategorizedSuggestions({
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
 
   const uncategorizedTxs = useLiveQuery(
-    () => (isOpen ? db.transactions.filter(t => !t.category_id).toArray() : Promise.resolve([])),
+    () => (isOpen ? db.transactions.filter(t => !t.category_id).toArray() : Promise.resolve([] as Transaction[])),
     [isOpen]
   ) || [];
 

@@ -273,7 +273,7 @@ export async function analyzeBankTransactions(
       status: isDuplicate ? 'DUPLICATE' : 'WOULD_INSERT',
       duplicateReason,
       mapped: {
-        account_id: accountId,
+        account_id: accountId ?? 0,
         date,
         description,
         amount,

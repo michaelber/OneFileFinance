@@ -56,7 +56,7 @@ export function ReportingView({ onTransactionClick }: { onTransactionClick?: (tx
     };
   }, [transactions, categories]);
 
-  if (!metrics) return <div className="p-8">Loading...</div>;
+  if (!transactions || !metrics) return <div className="p-8">Loading...</div>;
 
   return (
     <div className="p-8 space-y-8">
