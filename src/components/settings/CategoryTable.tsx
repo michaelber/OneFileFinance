@@ -4,13 +4,13 @@ import { Tag, Plus, AlertCircle } from 'lucide-react';
 import { db, type Category } from '../../db';
 import { ICON_MAP } from '../../constants';
 import { cn } from '../../lib/utils';
+import { useAppSettings } from '../../context/SettingsContext';
 import { CustomSelect, InlineDeleteButton, TextInput } from '../grid/GridInputs';
 import { useEditableGrid } from '../grid/useEditableGrid';
 
 export function CategoryTable() {
   const categories = useLiveQuery(() => db.categories.toArray()) || [];
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
+  const { compactView } = useAppSettings();
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 

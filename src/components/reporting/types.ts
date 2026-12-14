@@ -1,4 +1,15 @@
-import type { Transaction, Category, Account, AccountType, Setting } from '../../db';
+import type React from 'react';
+import type { Transaction, Category, Account, AccountType } from '../../db';
+
+export type ReportTabId = 'netWorth' | 'categories' | 'savingsRate' | 'accounts' | 'categoryDetails' | 'forecast';
+
+export interface CategoryDetailsViewState {
+  selectedCategory: string;
+  selectedAccount: string;
+  startDate: string;
+  endDate: string;
+  expandedGroups: Record<string, boolean>;
+}
 
 export interface ReportingMetrics {
   netWorth: number;
@@ -59,6 +70,8 @@ export interface CategoryDetailsTabProps {
   formatExactAmount: AmountFormatter;
   compactView: boolean;
   initialFilters?: CategoryDetailsFilter;
+  viewState?: CategoryDetailsViewState;
+  onViewStateChange?: React.Dispatch<React.SetStateAction<CategoryDetailsViewState>>;
   onTransactionClick?: (tx: Transaction) => void;
 }
 
@@ -69,6 +82,5 @@ export interface ForecastTabProps {
   accountTypes?: AccountType[];
   metrics: ReportingMetrics;
   formatRoundedAmount: AmountFormatter;
-  settings?: Setting[];
   compactView: boolean;
 }

@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Landmark, AlertCircle, Check } from 'lucide-react';
 import { db } from '../../db';
 import { encryptData } from '../../lib/crypto';
+import { useAppSettings } from '../../context/SettingsContext';
 import { EnableBankingDebugPanel } from '../EnableBankingDebugPanel';
 
 export function BankingSettingsSection({ sessionPassword }: { sessionPassword?: string | null }) {
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const appId = settings?.find(s => s.key === 'enableBanking_appId')?.value || '';
-  const hasPrivateKey = !!settings?.find(s => s.key === 'enableBanking_privateKey')?.value;
+  const { enableBankingAppId: appId, hasEnableBankingPrivateKey: hasPrivateKey } = useAppSettings();
 
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);

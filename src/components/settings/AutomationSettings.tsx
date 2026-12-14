@@ -41,6 +41,7 @@ import { ICON_MAP } from '../../constants';
 import { cn } from '../../lib/utils';
 import { categorizeDescription } from '../../lib/categorization';
 import { useToast } from '../Toast';
+import { useAppSettings } from '../../context/SettingsContext';
 import { RuleSimulator } from './RuleSimulator';
 import { UncategorizedSuggestions } from './UncategorizedSuggestions';
 
@@ -54,12 +55,9 @@ export function AutomationSettings() {
     useLiveQuery(() =>
       db.categories.toArray().then(cats => cats.sort((a, b) => a.name.localeCompare(b.name)))
     ) || [];
-  const settings = useLiveQuery(() => db.settings.toArray());
+  const { homeCurrency, numberFormat } = useAppSettings();
   const uncategorizedTxCount =
     useLiveQuery(() => db.transactions.filter(t => !t.category_id).count()) ?? 0;
-
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
 
   const [selectedScope, setSelectedScope] = useState<SelectedScope>('all');
   const [searchQuery, setSearchQuery] = useState('');

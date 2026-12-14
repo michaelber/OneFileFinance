@@ -6,6 +6,8 @@ import { ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { formatAmount } from '../lib/formatters';
 import { categorizeDescription } from '../lib/categorization';
+import { extractDescriptionGroup } from '../lib/reportingUtils';
+import { useAppSettings } from '../context/SettingsContext';
 import { useToast } from './Toast';
 import { useEditableGrid } from './grid/useEditableGrid';
 import { TransactionRow } from './transactions/TransactionRow';
@@ -24,6 +26,7 @@ interface TransactionTableProps {
   newTransactionIds?: number[];
   onSyncBankClick?: () => void;
   focusTransactionRequest?: { transactionId: number; nonce: number } | null;
+  onBackToReport?: () => void;
 }
 
 export function TransactionTable({
@@ -34,6 +37,7 @@ export function TransactionTable({
   newTransactionIds,
   onSyncBankClick,
   focusTransactionRequest,
+  onBackToReport,
 }: TransactionTableProps) {
   const { showToast } = useToast();
   const transactions = useLiveQuery(
@@ -49,8 +53,35 @@ export function TransactionTable({
   const accounts = useLiveQuery(() => db.accounts.toArray());
   const categories = useLiveQuery(() => db.categories.toArray());
   const categoryRules = useLiveQuery(() => db.category_rules.orderBy('priority').toArray()) || [];
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
+  const { compactView } = useAppSettings();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handleGlobalShortcuts = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tagName = target?.tagName;
+        const isTyping =
+          tagName === 'INPUT' ||
+          tagName === 'TEXTAREA' ||
+          tagName === 'SELECT' ||
+          Boolean(target?.isContentEditable);
+        if (!isTyping) {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcuts);
+    return () => window.removeEventListener('keydown', handleGlobalShortcuts);
+  }, []);
 
   const uncategorizedCount = useMemo(() => transactions?.filter(t => !t.category_id).length || 0, [transactions]);
 
@@ -477,13 +508,13 @@ export function TransactionTable({
 
   const handleUpdateField = useCallback(
     async <K extends keyof Transaction>(id: number, field: K, value: Transaction[K]) => {
+      const currentTx = transactions?.find(t => t.id === id);
       const updates: Partial<Transaction> = {
         [field]: value,
         updated_at: Date.now(),
       };
 
       if (field === 'description') {
-        const currentTx = transactions?.find(t => t.id === id);
         if (!currentTx?.category_id) {
           const catId = categorizeDescription(String(value), categoryRules);
           if (catId) {
@@ -493,8 +524,72 @@ export function TransactionTable({
       }
 
       await db.transactions.update(id, updates);
+
+      if (
+        field === 'category_id' &&
+        typeof value === 'number' &&
+        currentTx &&
+        !currentTx.category_id &&
+        currentTx.description?.trim()
+      ) {
+        const existingMatchedCategoryId = categorizeDescription(currentTx.description, categoryRules);
+        if (existingMatchedCategoryId !== value) {
+          const { label } = extractDescriptionGroup(currentTx.description);
+          const keyword = label.trim();
+          const categoryName = categoryNameMap.get(value) || 'this category';
+          const alreadyHasExactRule = categoryRules.some(
+            r => r.search_value.trim().toLowerCase() === keyword.toLowerCase() && r.category_id === value
+          );
+
+          if (keyword && keyword.toLowerCase() !== 'unknown' && !alreadyHasExactRule) {
+            showToast({
+              type: 'info',
+              message: `Always categorize "${keyword}" as ${categoryName}?`,
+              durationMs: 7000,
+              action: {
+                label: 'Create Rule',
+                onClick: async () => {
+                  const rulesSnapshot = await db.category_rules.toArray();
+                  const nextPriority = rulesSnapshot.reduce((max, r) => Math.max(max, r.priority ?? 0), -1) + 1;
+                  await db.category_rules.add({
+                    search_value: keyword,
+                    category_id: value,
+                    priority: nextPriority,
+                    updated_at: Date.now(),
+                  });
+
+                  const lowerKeyword = keyword.toLowerCase();
+                  const uncategorized = await db.transactions.filter(t => !t.category_id).toArray();
+                  const matchingIds = uncategorized
+                    .filter(t => t.id !== id && (t.description || '').toLowerCase().includes(lowerKeyword))
+                    .map(t => t.id)
+                    .filter((txId): txId is number => txId !== undefined);
+
+                  if (matchingIds.length > 0) {
+                    await db.transaction('rw', db.transactions, async () => {
+                      const now = Date.now();
+                      for (const txId of matchingIds) {
+                        await db.transactions.update(txId, { category_id: value, updated_at: now });
+                      }
+                    });
+                  }
+
+                  showToast({
+                    type: 'success',
+                    message:
+                      matchingIds.length > 0
+                        ? `Rule "${keyword}" -> ${categoryName} created (${matchingIds.length} existing updated)`
+                        : `Rule "${keyword}" -> ${categoryName} created`,
+                    durationMs: 3500,
+                  });
+                },
+              },
+            });
+          }
+        }
+      }
     },
-    [transactions, categoryRules]
+    [transactions, categoryRules, categoryNameMap, showToast]
   );
 
   const handleDelete = useCallback(
@@ -579,6 +674,8 @@ export function TransactionTable({
         onClearSelection={() => setSelectedIds(new Set())}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
+        searchInputRef={searchInputRef}
+        onBackToReport={onBackToReport}
         filteredCount={filteredTransactions.length}
         accountId={accountId}
         onSyncBankClick={onSyncBankClick}

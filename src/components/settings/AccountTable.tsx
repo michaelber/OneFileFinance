@@ -21,6 +21,7 @@ import { Wallet, Plus, GripVertical, HelpCircle, Check, Eye, EyeOff, Archive, Al
 import { db, type Account, type AccountType } from '../../db';
 import { ICON_MAP } from '../../constants';
 import { cn } from '../../lib/utils';
+import { useAppSettings } from '../../context/SettingsContext';
 import { CustomSelect, InlineDeleteButton, TextInput } from '../grid/GridInputs';
 import { useEditableGrid, type GridCell, type GridRowId } from '../grid/useEditableGrid';
 
@@ -172,8 +173,7 @@ const SortableAccountRow: React.FC<{
 export function AccountTable() {
   const accounts = useLiveQuery(() => db.accounts.toArray()) || [];
   const accountTypes = useLiveQuery(() => db.account_types.toArray()) || [];
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
+  const { compactView } = useAppSettings();
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 

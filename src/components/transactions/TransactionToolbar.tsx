@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2, Search, AlertCircle, Landmark } from 'lucide-react';
+import { Trash2, Search, AlertCircle, Landmark, ArrowLeft, X } from 'lucide-react';
 import type { Account, Category } from '../../db';
 import { cn } from '../../lib/utils';
 import { ICON_MAP } from '../../constants';
@@ -13,6 +13,8 @@ export interface TransactionToolbarProps {
   onClearSelection: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  onBackToReport?: () => void;
   filteredCount: number;
   accountId?: number;
   onSyncBankClick?: () => void;
@@ -34,6 +36,8 @@ export function TransactionToolbar({
   onClearSelection,
   searchQuery,
   onSearchChange,
+  searchInputRef,
+  onBackToReport,
   filteredCount,
   accountId,
   onSyncBankClick,
@@ -100,16 +104,47 @@ export function TransactionToolbar({
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4 w-full">
-          <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-wrap">
+            {onBackToReport && (
+              <button
+                type="button"
+                onClick={onBackToReport}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 dark:text-blue-300 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-full border border-blue-200 dark:border-blue-800/60 transition-colors whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Report
+              </button>
+            )}
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <input
+                ref={searchInputRef}
                 type="text"
-                placeholder="Search transactions..."
-                className="pl-10 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-56 sm:w-64 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                placeholder="Search transactions... ( / or Ctrl+F )"
+                className="pl-10 pr-8 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-56 sm:w-64 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    if (searchQuery) {
+                      onSearchChange('');
+                    } else {
+                      e.currentTarget.blur();
+                    }
+                  }
+                }}
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  title="Clear search (Esc)"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <div className="text-xs font-medium text-slate-400 whitespace-nowrap">
               {filteredCount} transactions

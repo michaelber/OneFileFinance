@@ -6,6 +6,7 @@ import { Check, X, Tag, Wallet, Calendar, AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ICON_MAP } from '../constants';
 import { formatAmount } from '../lib/formatters';
+import { useAppSettings } from '../context/SettingsContext';
 import { TypeAheadSelect, DayInput, AmountInput, TextInput, InlineDeleteButton } from './grid/GridInputs';
 import { useEditableGrid, type GridCell, type GridRowId } from './grid/useEditableGrid';
 
@@ -235,10 +236,7 @@ export function RecurringTransactionsTable() {
 
   const accounts = useLiveQuery(() => db.accounts.toArray()) || [];
   const categories = useLiveQuery(() => db.categories.toArray()) || [];
-  const settings = useLiveQuery(() => db.settings.toArray()) || [];
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
+  const { homeCurrency, numberFormat, compactView } = useAppSettings();
 
   const [displayRecurring, setDisplayRecurring] = useState<RecurringTransaction[]>([]);
   const [error, setError] = useState<string | null>(null);

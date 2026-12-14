@@ -5,8 +5,10 @@ export { CategoriesTab } from './reporting/CategoriesTab';
 export { CategoryDetailsTab } from './reporting/CategoryDetailsTab';
 export { ForecastTab } from './reporting/ForecastTab';
 export type {
+  ReportTabId,
   ReportingMetrics,
   CategoryDetailsFilter,
+  CategoryDetailsViewState,
   NetWorthTabProps,
   SavingsRateTabProps,
   AccountsTabProps,

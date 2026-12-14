@@ -11,24 +11,77 @@ import {
   calculateFinancialFreedomYears
 } from '../lib/reportingUtils';
 import { formatAmount } from '../lib/formatters';
-import { NetWorthTab, SavingsRateTab, AccountsTab, CategoriesTab, CategoryDetailsTab, ForecastTab } from './ReportingTabs';
+import { useAppSettings } from '../context/SettingsContext';
+import {
+  NetWorthTab,
+  SavingsRateTab,
+  AccountsTab,
+  CategoriesTab,
+  CategoryDetailsTab,
+  ForecastTab,
+  type ReportTabId,
+  type CategoryDetailsViewState,
+} from './ReportingTabs';
 
-export function ReportingView({ onTransactionClick }: { onTransactionClick?: (tx: Transaction) => void } = {}) {
+export const DEFAULT_CATEGORY_DETAILS_STATE: CategoryDetailsViewState = {
+  selectedCategory: 'all',
+  selectedAccount: 'all',
+  startDate: '',
+  endDate: '',
+  expandedGroups: {},
+};
+
+export interface ReportingViewProps {
+  onTransactionClick?: (tx: Transaction) => void;
+  activeTab?: ReportTabId;
+  onActiveTabChange?: (tab: ReportTabId) => void;
+  categoryDetailsState?: CategoryDetailsViewState;
+  onCategoryDetailsStateChange?: React.Dispatch<React.SetStateAction<CategoryDetailsViewState>>;
+}
+
+export function ReportingView({
+  onTransactionClick,
+  activeTab: controlledActiveTab,
+  onActiveTabChange,
+  categoryDetailsState: controlledDetailsState,
+  onCategoryDetailsStateChange,
+}: ReportingViewProps = {}) {
   const transactions = useLiveQuery(() => db.transactions.toArray());
   const accounts = useLiveQuery(() => db.accounts.toArray());
   const categories = useLiveQuery(() => db.categories.toArray());
   const accountTypes = useLiveQuery(() => db.account_types.toArray());
-  const settings = useLiveQuery(() => db.settings.toArray());
+  const { homeCurrency, numberFormat, compactView } = useAppSettings();
 
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
+  const [localActiveTab, setLocalActiveTab] = useState<ReportTabId>('netWorth');
+  const [localDetailsState, setLocalDetailsState] = useState<CategoryDetailsViewState>(DEFAULT_CATEGORY_DETAILS_STATE);
 
-  const [activeTab, setActiveTab] = useState<'netWorth' | 'categories' | 'savingsRate' | 'accounts' | 'categoryDetails' | 'forecast'>('netWorth');
-  const [initialCategoryDetailsFilter, setInitialCategoryDetailsFilter] = useState<{ categoryId?: string, year?: number, month?: number, accountId?: string } | undefined>();
+  const activeTab = controlledActiveTab ?? localActiveTab;
+  const setActiveTab = onActiveTabChange ?? setLocalActiveTab;
+  const categoryDetailsState = controlledDetailsState ?? localDetailsState;
+  const setCategoryDetailsState = onCategoryDetailsStateChange ?? setLocalDetailsState;
 
   const handleCellClick = (categoryId?: string, year?: number, month?: number, accountId?: string) => {
-    setInitialCategoryDetailsFilter({ categoryId, year, month, accountId });
+    let startDate = '';
+    let endDate = '';
+    if (year) {
+      if (month !== undefined) {
+        const monthStr = (month + 1).toString().padStart(2, '0');
+        const lastDay = new Date(year, month + 1, 0).getDate();
+        startDate = `${year}-${monthStr}-01`;
+        endDate = `${year}-${monthStr}-${lastDay.toString().padStart(2, '0')}`;
+      } else {
+        startDate = `${year}-01-01`;
+        endDate = `${year}-12-31`;
+      }
+    }
+
+    setCategoryDetailsState({
+      selectedCategory: categoryId || 'all',
+      selectedAccount: accountId ? accountId.toString() : 'all',
+      startDate,
+      endDate,
+      expandedGroups: {},
+    });
     setActiveTab('categoryDetails');
   };
 
@@ -140,7 +193,6 @@ export function ReportingView({ onTransactionClick }: { onTransactionClick?: (tx
           accounts={accounts}
           accountTypes={accountTypes}
           metrics={metrics} 
-          settings={settings}
           formatRoundedAmount={formatRoundedAmount}
           compactView={compactView}
         />
@@ -165,7 +217,8 @@ export function ReportingView({ onTransactionClick }: { onTransactionClick?: (tx
           formatRoundedAmount={formatRoundedAmount} 
           formatExactAmount={formatExactAmount}
           compactView={compactView} 
-          initialFilters={initialCategoryDetailsFilter}
+          viewState={categoryDetailsState}
+          onViewStateChange={setCategoryDetailsState}
           onTransactionClick={onTransactionClick}
         />
       )}

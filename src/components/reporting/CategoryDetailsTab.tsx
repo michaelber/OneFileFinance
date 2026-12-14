@@ -1,9 +1,10 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { ChevronDown, ChevronRight, ArrowUpRight } from 'lucide-react';
+import { format } from 'date-fns';
+import { ChevronDown, ChevronRight, ArrowUpRight, X } from 'lucide-react';
 import type { Transaction } from '../../db';
 import { cn } from '../../lib/utils';
 import { extractDescriptionGroup } from '../../lib/reportingUtils';
-import type { CategoryDetailsTabProps } from './types';
+import type { CategoryDetailsTabProps, CategoryDetailsViewState } from './types';
 
 interface DescriptionGroup {
   keyword: string;
@@ -18,40 +19,57 @@ export function CategoryDetailsTab({
   formatExactAmount,
   compactView,
   initialFilters,
+  viewState,
+  onViewStateChange,
   onTransactionClick,
 }: CategoryDetailsTabProps) {
-  const [selectedCategory, setSelectedCategory] = useState<string>(initialFilters?.categoryId || 'all');
-  const [selectedAccount, setSelectedAccount] = useState<string>(initialFilters?.accountId || 'all');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [localState, setLocalState] = useState<CategoryDetailsViewState>(() => ({
+    selectedCategory: initialFilters?.categoryId || 'all',
+    selectedAccount: initialFilters?.accountId || 'all',
+    startDate: '',
+    endDate: '',
+    expandedGroups: {},
+  }));
+
+  const currentState = viewState ?? localState;
+  const updateState = onViewStateChange ?? setLocalState;
+  const { selectedCategory, selectedAccount, startDate, endDate, expandedGroups } = currentState;
+
+  const setSelectedCategory = (val: string) =>
+    updateState(prev => ({ ...prev, selectedCategory: val }));
+  const setSelectedAccount = (val: string) =>
+    updateState(prev => ({ ...prev, selectedAccount: val }));
+  const setStartDate = (val: string) =>
+    updateState(prev => ({ ...prev, startDate: val }));
+  const setEndDate = (val: string) =>
+    updateState(prev => ({ ...prev, endDate: val }));
+  const setDateRange = (nextStart: string, nextEnd: string) =>
+    updateState(prev => ({ ...prev, startDate: nextStart, endDate: nextEnd }));
 
   useEffect(() => {
-    if (initialFilters) {
-      if (initialFilters.categoryId) setSelectedCategory(initialFilters.categoryId);
-      else setSelectedCategory('all');
-
-      if (initialFilters.accountId) setSelectedAccount(initialFilters.accountId.toString());
-      else setSelectedAccount('all');
-
+    if (!viewState && initialFilters) {
+      let nextStart = '';
+      let nextEnd = '';
       if (initialFilters.year) {
         if (initialFilters.month !== undefined) {
           const monthStr = (initialFilters.month + 1).toString().padStart(2, '0');
-          const ymStart = `${initialFilters.year}-${monthStr}-01`;
           const lastDay = new Date(initialFilters.year, initialFilters.month + 1, 0).getDate();
-          const ymEnd = `${initialFilters.year}-${monthStr}-${lastDay.toString().padStart(2, '0')}`;
-          setStartDate(ymStart);
-          setEndDate(ymEnd);
+          nextStart = `${initialFilters.year}-${monthStr}-01`;
+          nextEnd = `${initialFilters.year}-${monthStr}-${lastDay.toString().padStart(2, '0')}`;
         } else {
-          setStartDate(`${initialFilters.year}-01-01`);
-          setEndDate(`${initialFilters.year}-12-31`);
+          nextStart = `${initialFilters.year}-01-01`;
+          nextEnd = `${initialFilters.year}-12-31`;
         }
-      } else {
-        setStartDate('');
-        setEndDate('');
       }
+      setLocalState(prev => ({
+        ...prev,
+        selectedCategory: initialFilters.categoryId || 'all',
+        selectedAccount: initialFilters.accountId ? initialFilters.accountId.toString() : 'all',
+        startDate: nextStart,
+        endDate: nextEnd,
+      }));
     }
-  }, [initialFilters]);
+  }, [initialFilters, viewState]);
 
   const groupedData = useMemo((): DescriptionGroup[] => {
     if (!transactions) return [];
@@ -120,8 +138,83 @@ export function CategoryDetailsTab({
   }, [transactions, selectedCategory, selectedAccount, startDate, endDate]);
 
   const toggleGroup = (keyword: string) => {
-    setExpandedGroups(prev => ({ ...prev, [keyword]: !prev[keyword] }));
+    updateState(prev => ({
+      ...prev,
+      expandedGroups: { ...prev.expandedGroups, [keyword]: !prev.expandedGroups[keyword] },
+    }));
   };
+
+  const dateFilterChip = useMemo(() => {
+    if (!startDate && !endDate) return null;
+    if (startDate && endDate) {
+      const yearMatch = /^(\d{4})-01-01$/.exec(startDate);
+      if (yearMatch && endDate === `${yearMatch[1]}-12-31`) {
+        return { label: `Year: ${yearMatch[1]}`, clear: () => setDateRange('', '') };
+      }
+      const monthMatch = /^(\d{4})-(\d{2})-01$/.exec(startDate);
+      if (monthMatch) {
+        const y = parseInt(monthMatch[1], 10);
+        const m = parseInt(monthMatch[2], 10) - 1;
+        const lastDay = new Date(y, m + 1, 0).getDate();
+        if (endDate === `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, '0')}`) {
+          return {
+            label: `Month: ${format(new Date(y, m, 1), 'MMM yyyy')}`,
+            clear: () => setDateRange('', ''),
+          };
+        }
+      }
+    }
+    return null;
+  }, [startDate, endDate]);
+
+  const activeChips = useMemo(() => {
+    const chips: { key: string; label: string; onRemove: () => void }[] = [];
+    if (selectedCategory !== 'all') {
+      const catLabel =
+        selectedCategory === 'uncategorized'
+          ? 'Uncategorized'
+          : categories?.find(c => String(c.id) === String(selectedCategory))?.name || selectedCategory;
+      chips.push({
+        key: 'category',
+        label: `Category: ${catLabel}`,
+        onRemove: () => setSelectedCategory('all'),
+      });
+    }
+    if (selectedAccount !== 'all') {
+      const accLabel =
+        selectedAccount === 'unassigned'
+          ? 'Unassigned'
+          : accounts?.find(a => String(a.id) === String(selectedAccount))?.name || selectedAccount;
+      chips.push({
+        key: 'account',
+        label: `Account: ${accLabel}`,
+        onRemove: () => setSelectedAccount('all'),
+      });
+    }
+    if (dateFilterChip) {
+      chips.push({
+        key: 'period',
+        label: dateFilterChip.label,
+        onRemove: dateFilterChip.clear,
+      });
+    } else {
+      if (startDate) {
+        chips.push({
+          key: 'startDate',
+          label: `From: ${startDate}`,
+          onRemove: () => setStartDate(''),
+        });
+      }
+      if (endDate) {
+        chips.push({
+          key: 'endDate',
+          label: `To: ${endDate}`,
+          onRemove: () => setEndDate(''),
+        });
+      }
+    }
+    return chips;
+  }, [selectedCategory, selectedAccount, startDate, endDate, dateFilterChip, categories, accounts]);
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden p-6">
@@ -184,10 +277,7 @@ export function CategoryDetailsTab({
               {(startDate || endDate) && (
                 <button
                   className="px-3 h-10 rounded-lg text-sm font-medium transition-colors bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  onClick={() => {
-                    setStartDate('');
-                    setEndDate('');
-                  }}
+                  onClick={() => setDateRange('', '')}
                 >
                   Clear Range
                 </button>
@@ -195,6 +285,44 @@ export function CategoryDetailsTab({
             </div>
           </div>
         </div>
+
+        {activeChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {activeChips.map(chip => (
+              <span
+                key={chip.key}
+                className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800/60"
+              >
+                <span>{chip.label}</span>
+                <button
+                  type="button"
+                  onClick={chip.onRemove}
+                  title={`Remove ${chip.label}`}
+                  className="p-0.5 rounded-full hover:bg-blue-200/70 dark:hover:bg-blue-800/70 transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            {activeChips.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  updateState(prev => ({
+                    ...prev,
+                    selectedCategory: 'all',
+                    selectedAccount: 'all',
+                    startDate: '',
+                    endDate: '',
+                  }))
+                }
+                className="text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 px-2 py-1 transition-colors"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="overflow-x-auto">

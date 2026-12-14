@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { db } from '../../db';
-import { generateExportData, processImportData } from '../backup';
+import {
+  decryptAndImportBackup,
+  generateExportData,
+  isEncryptedBackupText,
+  processImportData,
+  serializeBackupData,
+} from '../backup';
 
 describe('backup', () => {
   it('exports allowed tables/settings and strips $types and empty external_ids', async () => {
@@ -99,5 +105,36 @@ describe('backup', () => {
     expect(dark?.value).toBe(true);
     const unknown = await db.settings.get('unknownSetting');
     expect(unknown).toBeUndefined();
+  });
+
+  it('serializes and decrypts encrypted backups with BOM stripping and password validation', async () => {
+    await db.settings.put({ key: 'fileEncryptionEnabled', value: true, updated_at: 1 });
+    await db.categories.add({ id: 1, name: 'Bills', updated_at: 1 });
+
+    await expect(serializeBackupData(null)).rejects.toThrow('Encryption is enabled');
+
+    const encrypted = await serializeBackupData('hunter2');
+    expect(isEncryptedBackupText(`\uFEFF  ${encrypted}  `)).toBe(true);
+
+    await expect(decryptAndImportBackup(encrypted, null)).rejects.toThrow('FILE_ENCRYPTED');
+    await expect(decryptAndImportBackup(encrypted, 'wrong')).rejects.toThrow('VERIFICATION_FAILED');
+
+    await db.categories.clear();
+    await decryptAndImportBackup(`\uFEFF${encrypted}`, 'hunter2');
+
+    const cats = await db.categories.toArray();
+    expect(cats).toHaveLength(1);
+    expect(cats[0].name).toBe('Bills');
+  });
+
+  it('validates schema before clearing existing database records', async () => {
+    await db.categories.add({ id: 9, name: 'Existing', updated_at: 1 });
+
+    await expect(processImportData('{"foo": "bar"}')).rejects.toThrow('no recognized OneFileFinance tables');
+    await expect(processImportData(JSON.stringify({ transactions: [{ amount: 'bad', date: '2026-01-01' }] }))).rejects.toThrow('invalid amount');
+
+    const existing = await db.categories.toArray();
+    expect(existing).toHaveLength(1);
+    expect(existing[0].name).toBe('Existing');
   });
 });

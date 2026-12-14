@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Wallet, Tag, Zap, Eye, Download, Landmark, LayoutDashboard } from 'lucide-react';
-import { db } from '../db';
 import { cn } from '../lib/utils';
 import { AccountTable } from './settings/AccountTable';
 import { AccountTypeTable } from './settings/AccountTypeTable';
@@ -37,12 +35,6 @@ export function SettingsView({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
-
-  const settings = useLiveQuery(() => db.settings.toArray());
-
-  const updateSetting = async (key: string, value: unknown) => {
-    await db.settings.put({ key, value, updated_at: Date.now() });
-  };
 
   const tabs: { id: SettingsTabId; label: string; icon: typeof Wallet }[] = [
     { id: 'accounts', label: 'Accounts', icon: Wallet },
@@ -112,12 +104,10 @@ export function SettingsView({
           </section>
         )}
 
-        {activeTab === 'ui' && <UiSettingsSection settings={settings} updateSetting={updateSetting} />}
+        {activeTab === 'ui' && <UiSettingsSection />}
 
         {activeTab === 'data' && (
           <DataSecuritySection
-            settings={settings}
-            updateSetting={updateSetting}
             currentFilePath={currentFilePath}
             sessionPassword={sessionPassword}
             onSessionPasswordChange={onSessionPasswordChange}

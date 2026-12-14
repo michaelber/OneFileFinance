@@ -4,7 +4,8 @@ import { TransactionTable } from './components/TransactionTable';
 import { SettingsView } from './components/SettingsView';
 import { RecurringTransactionsTable } from './components/RecurringTransactionsTable';
 import { ImportView } from './components/ImportView';
-import { ReportingView } from './components/ReportingView';
+import { DEFAULT_CATEGORY_DETAILS_STATE, ReportingView } from './components/ReportingView';
+import type { CategoryDetailsViewState, ReportTabId } from './components/ReportingTabs';
 import { EnableBankingSetup } from './components/EnableBankingSetup';
 import { LoginScreen } from './components/LoginScreen';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -12,12 +13,11 @@ import { db } from './db';
 import { PieChart, Check, FolderOpen, AlertTriangle } from 'lucide-react';
 import { processRecurringTransactions } from './services/recurringService';
 import { saveDatabaseToFile, promptSaveAsDatabase, openDatabaseFromFile, openDatabaseFromPath, pickDatabaseFile, getCliArgs } from './lib/fileHandling';
+import { exportBrowserBackupFile, OFF_UNSAVED_KEY } from './lib/backup';
 import { StatusBar } from './components/StatusBar';
 import { seedBlankData, seedSampleData } from './lib/seedData';
-import { resolveTopBarTheme } from './lib/utils';
+import { useAppSettings } from './context/SettingsContext';
 import { useToast } from './components/Toast';
-
-export const OFF_UNSAVED_KEY = 'onefilefinance_unsaved_local';
 
 export default function App() {
   const { showToast } = useToast();
@@ -33,6 +33,12 @@ export default function App() {
   const [pendingFilePath, setPendingFilePath] = useState<string | null>(null);
   const [pendingCliConfirmPath, setPendingCliConfirmPath] = useState<string | null>(null);
   const [showUnsavedOpenConfirm, setShowUnsavedOpenConfirm] = useState(false);
+  const [showUnsavedCloseConfirm, setShowUnsavedCloseConfirm] = useState(false);
+  const [showBackToReport, setShowBackToReport] = useState(false);
+  const [reportTab, setReportTab] = useState<ReportTabId>('netWorth');
+  const [categoryDetailsState, setCategoryDetailsState] = useState<CategoryDetailsViewState>(
+    DEFAULT_CATEGORY_DETAILS_STATE
+  );
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [addedRecurringCount, setAddedRecurringCount] = useState(0);
   const [importedCount, setImportedCount] = useState(0);
@@ -40,6 +46,7 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const hasProcessedRef = React.useRef(false);
   const isDirtyRef = React.useRef(false);
+  const allowCloseRef = React.useRef(false);
   const currentFilePathRef = React.useRef(currentFilePath);
   const sessionPasswordRef = React.useRef(sessionPassword);
   currentFilePathRef.current = currentFilePath;
@@ -146,11 +153,15 @@ export default function App() {
     checkAuth();
   }, []);
 
-  // Tauri shortcuts & tracking & auto-save & drag-drop
+  // Dirty tracking, Ctrl+S shortcut, window close guard, Tauri auto-save & drag-drop
   React.useEffect(() => {
-    if (!(window as any).__TAURI_INTERNALS__) return;
-    
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('code') || urlParams.get('error')) return;
+
+    const isTauri = Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+    let disposed = false;
     let unlistenDragDrop: (() => void) | undefined;
+    let unlistenCloseRequested: (() => void) | undefined;
 
     const handleChange = () => {
       isDirtyRef.current = true;
@@ -171,41 +182,6 @@ export default function App() {
       handleChange();
     };
 
-    const setupDragDrop = async () => {
-      try {
-        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-        const { readFile } = await import('@tauri-apps/plugin-fs');
-        
-        unlistenDragDrop = await getCurrentWebview().onDragDropEvent(async (event) => {
-          if (event.payload.type === 'drop') {
-            const paths = event.payload.paths;
-            if (paths && paths.length > 0) {
-              const filePath = paths[0];
-              const ext = filePath.split('.').pop()?.toLowerCase();
-              if (ext === 'csv' || ext === 'xls' || ext === 'xlsx') {
-                try {
-                  const bytes = await readFile(filePath);
-                  const fileName = filePath.split(/[\\/]/).pop() || `import.${ext}`;
-                  const mimeType = ext === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-                  const file = new File([bytes], fileName, { type: mimeType });
-                  
-                  setDraggedFile(file);
-                  setView('import');
-                } catch (err) {
-                  console.error("Failed to read dropped file:", err);
-                  showToast({ type: 'error', message: "Could not read the dropped file." });
-                }
-              }
-            }
-          }
-        });
-      } catch(err) {
-        console.error("Failed to setup drag-drop:", err);
-      }
-    };
-    
-    setupDragDrop();
-
     const tables = ['transactions', 'accounts', 'categories', 'category_rules', 'account_types', 'recurring_transactions'];
     tables.forEach(tableName => {
       try {
@@ -219,27 +195,122 @@ export default function App() {
       db.settings.hook('updating', handleSettingsUpdating);
       db.settings.hook('deleting', handleSettingsDeleting);
     } catch {}
-    
+
     const handleKeyDown = async (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave(false);
+        if (isTauri) {
+          handleSave(false);
+        } else {
+          setSaveStatus('saving');
+          try {
+            const result = await exportBrowserBackupFile(sessionPasswordRef.current);
+            if (result.cancelled) {
+              setSaveStatus(isDirtyRef.current ? 'unsaved' : 'saved');
+              return;
+            }
+            isDirtyRef.current = false;
+            setSaveStatus('saved');
+            showToast({
+              type: 'success',
+              message: result.targetName
+                ? `Backup saved to ${result.targetName}`
+                : `Backup downloaded (${result.fileName})`,
+              durationMs: 3500,
+            });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'unknown error';
+            showToast({ type: 'error', message: 'Failed to export backup: ' + msg });
+            setSaveStatus('unsaved');
+          }
+        }
       }
     };
-    
+
     window.addEventListener('keydown', handleKeyDown);
 
-    // Auto-save interval (check every 1 minute)
-    const interval = setInterval(() => {
-      if (isDirtyRef.current && currentFilePathRef.current) {
-        handleSave(true);
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isTauri && isDirtyRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
       }
-    }, 60000);
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    let interval: ReturnType<typeof setInterval> | undefined;
+
+    if (isTauri) {
+      const setupTauriWindowHooks = async () => {
+        try {
+          const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+          const { readFile } = await import('@tauri-apps/plugin-fs');
+
+          const unlisten = await getCurrentWebview().onDragDropEvent(async (event) => {
+            if (event.payload.type === 'drop') {
+              const paths = event.payload.paths;
+              if (paths && paths.length > 0) {
+                const filePath = paths[0];
+                const ext = filePath.split('.').pop()?.toLowerCase();
+                if (ext === 'csv' || ext === 'xls' || ext === 'xlsx') {
+                  try {
+                    const bytes = await readFile(filePath);
+                    const fileName = filePath.split(/[\\/]/).pop() || `import.${ext}`;
+                    const mimeType = ext === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+                    const file = new File([bytes], fileName, { type: mimeType });
+
+                    setDraggedFile(file);
+                    setView('import');
+                  } catch (err) {
+                    console.error("Failed to read dropped file:", err);
+                    showToast({ type: 'error', message: "Could not read the dropped file." });
+                  }
+                }
+              }
+            }
+          });
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenDragDrop = unlisten;
+          }
+        } catch (err) {
+          console.error("Failed to setup drag-drop:", err);
+        }
+
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          const unlisten = await getCurrentWindow().onCloseRequested((event) => {
+            if (!allowCloseRef.current && isDirtyRef.current) {
+              event.preventDefault();
+              setShowUnsavedCloseConfirm(true);
+            }
+          });
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenCloseRequested = unlisten;
+          }
+        } catch (err) {
+          console.error("Failed to setup close guard:", err);
+        }
+      };
+
+      setupTauriWindowHooks();
+
+      interval = setInterval(() => {
+        if (isDirtyRef.current && currentFilePathRef.current) {
+          handleSave(true);
+        }
+      }, 60000);
+    }
 
     return () => {
+      disposed = true;
       if (unlistenDragDrop) unlistenDragDrop();
+      if (unlistenCloseRequested) unlistenCloseRequested();
       window.removeEventListener('keydown', handleKeyDown);
-      clearInterval(interval);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (interval) clearInterval(interval);
       tables.forEach(tableName => {
         try {
           db.table(tableName).hook('creating').unsubscribe(handleChange);
@@ -379,25 +450,18 @@ export default function App() {
   React.useEffect(() => {
     if (view !== 'dashboard') {
       setNewTransactionIds([]);
+      setShowBackToReport(false);
     }
   }, [view]);
 
   const accounts = useLiveQuery(() => db.accounts.toArray());
-  const transactions = useLiveQuery(() => db.transactions.toArray());
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
+  const { homeCurrency, numberFormat, accentColor, darkMode, topBarColor, topBarTextColor, isLoaded: settingsLoaded } = useAppSettings();
 
   // Apply UI settings
   React.useEffect(() => {
-    if (settings) {
-      const accentColor = settings.find(s => s.key === 'accentColor')?.value || '#2563eb';
-      const rawTopBarColor = settings.find(s => s.key === 'topBarColor')?.value;
-      const darkMode = Boolean(settings.find(s => s.key === 'darkMode')?.value);
-      const { topBarColor, textColor } = resolveTopBarTheme(rawTopBarColor, darkMode);
-
+    if (settingsLoaded) {
       document.documentElement.style.setProperty('--accent-color', accentColor);
-      document.documentElement.style.setProperty('--top-bar-text-color', textColor);
+      document.documentElement.style.setProperty('--top-bar-text-color', topBarTextColor);
       document.documentElement.style.setProperty('--top-bar-color', topBarColor);
 
       if (darkMode) {
@@ -406,17 +470,28 @@ export default function App() {
         document.documentElement.classList.remove('dark');
       }
     }
-  }, [settings]);
+  }, [settingsLoaded, accentColor, darkMode, topBarColor, topBarTextColor]);
 
   const selectedAccount = accounts?.find(a => a.id === selectedAccountId);
 
-  const accountBalance = transactions
-    ?.filter(t => !selectedAccountId || t.account_id === selectedAccountId)
-    .reduce((acc, t) => acc + t.amount, 0) || 0;
-
+  const accountBalance =
+    useLiveQuery(async () => {
+      let sum = 0;
+      if (selectedAccountId !== undefined) {
+        await db.transactions.where('account_id').equals(selectedAccountId).each(t => {
+          sum += t.amount;
+        });
+      } else {
+        await db.transactions.each(t => {
+          sum += t.amount;
+        });
+      }
+      return sum;
+    }, [selectedAccountId]) ?? 0;
 
   const handleSelectAccount = (id?: number) => {
     setSelectedAccountId(id);
+    setShowBackToReport(false);
     setView('dashboard');
   };
 
@@ -706,6 +781,14 @@ export default function App() {
               accountBalance={accountBalance}
               newTransactionIds={newTransactionIds}
               focusTransactionRequest={focusTransactionRequest}
+              onBackToReport={
+                showBackToReport
+                  ? () => {
+                      setShowBackToReport(false);
+                      setView('reporting');
+                    }
+                  : undefined
+              }
               onSyncBankClick={async () => {
                 if (selectedAccountId) {
                   const account = await db.accounts.get(selectedAccountId);
@@ -804,10 +887,15 @@ export default function App() {
         {view === 'reporting' && (
           <div className="flex-1 overflow-y-auto">
             <ReportingView
+              activeTab={reportTab}
+              onActiveTabChange={setReportTab}
+              categoryDetailsState={categoryDetailsState}
+              onCategoryDetailsStateChange={setCategoryDetailsState}
               onTransactionClick={(tx) => {
                 if (!tx.id) return;
                 setSelectedAccountId(tx.account_id || undefined);
                 setFocusTransactionRequest({ transactionId: tx.id, nonce: Date.now() });
+                setShowBackToReport(true);
                 setView('dashboard');
               }}
             />
@@ -861,7 +949,7 @@ export default function App() {
                   }}
                   className="px-4 py-2 text-sm font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 dark:text-rose-400 dark:bg-rose-900/20 dark:hover:bg-rose-900/40 rounded-lg transition-colors"
                 >
-                  Discard & Open
+                  Discard &amp; Open
                 </button>
                 <button
                   type="button"
@@ -874,7 +962,71 @@ export default function App() {
                   }}
                   className="px-4 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
                 >
-                  Save & Open
+                  Save &amp; Open
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showUnsavedCloseConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 rounded-xl shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Unsaved Changes</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                    You have unsaved changes. Do you want to save to your <span className="font-mono">.fin</span> file before closing?
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUnsavedCloseConfirm(false)}
+                  className="px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowUnsavedCloseConfirm(false);
+                    allowCloseRef.current = true;
+                    isDirtyRef.current = false;
+                    try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
+                    try {
+                      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+                      await getCurrentWindow().destroy();
+                    } catch {
+                      window.close();
+                    }
+                  }}
+                  className="px-4 py-2 text-sm font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 dark:text-rose-400 dark:bg-rose-900/20 dark:hover:bg-rose-900/40 rounded-lg transition-colors"
+                >
+                  Discard &amp; Close
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowUnsavedCloseConfirm(false);
+                    const saved = currentFilePathRef.current ? await handleSave(false) : await handleSaveAs();
+                    if (saved) {
+                      allowCloseRef.current = true;
+                      try {
+                        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+                        await getCurrentWindow().destroy();
+                      } catch {
+                        window.close();
+                      }
+                    }
+                  }}
+                  className="px-4 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                >
+                  Save &amp; Close
                 </button>
               </div>
             </div>

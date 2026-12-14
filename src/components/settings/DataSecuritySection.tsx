@@ -1,16 +1,19 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef } from 'react';
 import { format } from 'date-fns';
 import { Download, Upload, Trash2, Check, Lock, AlertCircle, Settings } from 'lucide-react';
-import { db, type Setting } from '../../db';
+import { db } from '../../db';
 import { cn } from '../../lib/utils';
 import { hashPassword, generateSaltHex, encryptData, decryptData } from '../../lib/crypto';
-import { generateExportData, processImportData } from '../../lib/backup';
+import {
+  decryptAndImportBackup,
+  exportBrowserBackupFile,
+  isEncryptedBackupText,
+} from '../../lib/backup';
 import { saveDatabaseToFile } from '../../lib/fileHandling';
+import { useAppSettings } from '../../context/SettingsContext';
 import { useToast } from '../Toast';
 
 interface DataSecuritySectionProps {
-  settings?: Setting[];
-  updateSetting: (key: string, value: unknown) => Promise<void>;
   currentFilePath?: string | null;
   sessionPassword?: string | null;
   onSessionPasswordChange?: (password: string | null) => void;
@@ -21,8 +24,6 @@ interface DataSecuritySectionProps {
 }
 
 export function DataSecuritySection({
-  settings,
-  updateSetting,
   currentFilePath,
   sessionPassword,
   onSessionPasswordChange,
@@ -32,6 +33,13 @@ export function DataSecuritySection({
   onClearData,
 }: DataSecuritySectionProps) {
   const { showToast } = useToast();
+  const {
+    lastBackup,
+    currentFilePath: storedFilePath,
+    hasPassword,
+    isEncryptionEnabled,
+    updateSetting,
+  } = useAppSettings();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [securitySuccessMessage, setSecuritySuccessMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,58 +58,15 @@ export function DataSecuritySection({
   const [confirmPassword, setConfirmPassword] = useState('');
   const restoreFileRef = useRef<File | null>(null);
 
-  const hasPassword = useMemo(() => !!settings?.find(s => s.key === 'appPasswordHash')?.value, [settings]);
-  const isEncryptionEnabled = !!settings?.find(s => s.key === 'fileEncryptionEnabled')?.value;
-
   const handleBackup = async () => {
     try {
-      let finalString = await generateExportData();
-
-      if (isEncryptionEnabled && sessionPassword) {
-        finalString = await encryptData(finalString, sessionPassword);
-      }
-
-      const fileName = `onefilefinance-backup-${format(new Date(), 'yyyy-MM-dd')}.fin`;
-
-      if ('showSaveFilePicker' in window) {
-        try {
-          const picker = (window as unknown as {
-            showSaveFilePicker: (opts: unknown) => Promise<{
-              name: string;
-              createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
-            }>;
-          }).showSaveFilePicker;
-          const handle = await picker({
-            suggestedName: fileName,
-            types: [
-              {
-                description: 'OneFileFinance Data',
-                accept: { 'application/octet-stream': ['.fin'] },
-              },
-            ],
-          });
-          const writable = await handle.createWritable();
-          await writable.write(finalString);
-          await writable.close();
-          await updateSetting('lastBackup', Date.now());
-          setSuccessMessage(`Backup exported successfully to ${handle.name}`);
-          setTimeout(() => setSuccessMessage(null), 5000);
-          return;
-        } catch (err: unknown) {
-          if (err instanceof Error && err.name === 'AbortError') return;
-        }
-      }
-
-      const blob = new Blob([finalString], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-      URL.revokeObjectURL(url);
-
-      await updateSetting('lastBackup', Date.now());
-      setSuccessMessage('Backup exported successfully to your Downloads folder');
+      const result = await exportBrowserBackupFile(sessionPassword);
+      if (result.cancelled) return;
+      setSuccessMessage(
+        result.targetName
+          ? `Backup exported successfully to ${result.targetName}`
+          : 'Backup exported successfully to your Downloads folder'
+      );
       setTimeout(() => setSuccessMessage(null), 5000);
     } catch (err) {
       console.error('Backup failed:', err);
@@ -135,9 +100,8 @@ export function DataSecuritySection({
       onSessionPasswordChange?.(newPassword);
 
       try {
-        const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-        if (activePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-          await saveDatabaseToFile(String(activePath), newPassword);
+        if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+          await saveDatabaseToFile(storedFilePath, newPassword);
         }
       } catch (e) {
         console.error('Save after password change failed', e);
@@ -203,9 +167,8 @@ export function DataSecuritySection({
       onSessionPasswordChange?.(newPassword);
 
       try {
-        const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-        if (activePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-          await saveDatabaseToFile(String(activePath), newPassword);
+        if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+          await saveDatabaseToFile(storedFilePath, newPassword);
         }
       } catch (e) {
         console.error('Save after password change failed', e);
@@ -246,9 +209,8 @@ export function DataSecuritySection({
     onSessionPasswordChange?.(null);
 
     try {
-      const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-      if (activePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-        await saveDatabaseToFile(String(activePath), null);
+      if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+        await saveDatabaseToFile(storedFilePath, null);
       }
     } catch (e) {
       console.error('Save after password removal failed', e);
@@ -269,7 +231,7 @@ export function DataSecuritySection({
     restoreFileRef.current = file;
 
     const previewText = await file.text();
-    setRestoreNeedsPassword(previewText.trim().startsWith('OFF_ENC::'));
+    setRestoreNeedsPassword(isEncryptedBackupText(previewText));
     setIsConfirmingRestore(true);
   };
 
@@ -279,28 +241,26 @@ export function DataSecuritySection({
 
     try {
       setRestoreError(null);
-      let text = (await file.text()).trim();
-      if (text.charCodeAt(0) === 0xfeff) {
-        text = text.slice(1);
-      }
+      const rawText = await file.text();
+      const pwdToUse = restorePassword || sessionPassword;
 
-      if (text.startsWith('OFF_ENC::')) {
-        const pwdToUse = restorePassword || sessionPassword;
-        if (!pwdToUse) {
+      try {
+        await decryptAndImportBackup(rawText, pwdToUse);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'FILE_ENCRYPTED') {
           setRestoreNeedsPassword(true);
           setRestoreError('Please enter the password for this encrypted backup file.');
           return;
         }
-        try {
-          text = await decryptData(text, pwdToUse);
-        } catch {
+        if (msg === 'VERIFICATION_FAILED') {
           setRestoreNeedsPassword(true);
           setRestoreError('Incorrect password for this backup file.');
           return;
         }
+        throw err;
       }
 
-      await processImportData(text);
       try {
         localStorage.removeItem('onefilefinance_unsaved_local');
       } catch {
@@ -340,9 +300,7 @@ export function DataSecuritySection({
           <div className="flex items-center text-sm">
             <span className="text-slate-500 dark:text-slate-400 font-medium mr-2">Last Saved:</span>
             <span className="font-mono text-slate-700 dark:text-slate-300">
-              {settings?.find(s => s.key === 'lastBackup')?.value
-                ? format(new Date(settings.find(s => s.key === 'lastBackup')?.value as number), 'MMM d, yyyy h:mm a')
-                : 'Never'}
+              {lastBackup ? format(new Date(lastBackup), 'MMM d, yyyy h:mm a') : 'Never'}
             </span>
           </div>
           <div className="flex gap-3 mt-4">
@@ -681,9 +639,8 @@ export function DataSecuritySection({
                       const newVal = !isEncryptionEnabled;
                       await updateSetting('fileEncryptionEnabled', newVal);
                       try {
-                        const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-                        if (activePath && isTauri) {
-                          await saveDatabaseToFile(String(activePath), sessionPassword);
+                        if (storedFilePath && isTauri) {
+                          await saveDatabaseToFile(storedFilePath, sessionPassword);
                         }
                       } catch (e: unknown) {
                         const msg = e instanceof Error ? e.message : 'unknown error';

@@ -1,12 +1,10 @@
-import React from 'react';
 import { Eye } from 'lucide-react';
-import type { Setting } from '../../db';
+import { useAppSettings } from '../../context/SettingsContext';
 import {
   cn,
   DEFAULT_DARK_TOP_BAR_COLOR,
   DEFAULT_LIGHT_TOP_BAR_COLOR,
   getColorLuminance,
-  resolveTopBarTheme,
 } from '../../lib/utils';
 
 const ACCENT_PALETTE = [
@@ -19,19 +17,16 @@ const ACCENT_PALETTE = [
 const DARK_TOP_BAR_PALETTE = ['#0f172a', '#1e293b', '#334155', '#475569', '#64748b', '#000000', '#111827', '#1f2937', '#374151', '#4b5563'];
 const LIGHT_TOP_BAR_PALETTE = ['#ffffff', '#f8fafc', '#f1f5f9', '#e2e8f0', '#cbd5e1', '#fef2f2', '#fff7ed', '#f0fdf4', '#f0f9ff', '#f5f3ff', '#fdf2f8', '#fff1f2', '#fafaf9'];
 
-export function UiSettingsSection({
-  settings,
-  updateSetting,
-}: {
-  settings?: Setting[];
-  updateSetting: (key: string, value: unknown) => Promise<void>;
-}) {
-  const accentColor = settings?.find(s => s.key === 'accentColor')?.value || '#2563eb';
-  const darkMode = Boolean(settings?.find(s => s.key === 'darkMode')?.value);
-  const { topBarColor } = resolveTopBarTheme(settings?.find(s => s.key === 'topBarColor')?.value, darkMode);
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
+export function UiSettingsSection() {
+  const {
+    accentColor,
+    darkMode,
+    topBarColor,
+    homeCurrency,
+    compactView,
+    numberFormat,
+    updateSetting,
+  } = useAppSettings();
 
   return (
     <section className="animate-fade-in max-w-2xl">

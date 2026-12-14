@@ -8,6 +8,7 @@ import { parse, isValid, format, differenceInDays, parseISO } from 'date-fns';
 import { cn } from '../lib/utils';
 import { parseAmount, formatAmount } from '../lib/formatters';
 import { categorizeDescription } from '../lib/categorization';
+import { useAppSettings } from '../context/SettingsContext';
 import { useToast } from './Toast';
 
 interface ImportViewProps {
@@ -75,13 +76,10 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
   const accounts = useLiveQuery(() => db.accounts.toArray());
   const categories = useLiveQuery(() => db.categories.toArray());
   const categoryRules = useLiveQuery(() => db.category_rules.toArray());
-  const settings = useLiveQuery(() => db.settings.toArray());
+  const { settings, numberFormat, homeCurrency } = useAppSettings();
   const transactions = useLiveQuery(() => db.transactions.toArray());
-  
-  const numberFormat = settings?.find(s => s.key === 'numberFormat')?.value || 'space-comma';
 
   const targetAccount = accounts?.find(a => a.id === selectedAccountId);
-  const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
   const currentBalance = targetAccount ? transactions?.filter(t => t.account_id === targetAccount.id).reduce((sum, t) => sum + t.amount, 0) || 0 : 0;
   const importAmountSum = processedRows.filter(r => r.status === 'valid' && r.parsed).reduce((sum, r) => sum + (r.parsed?.amount || 0), 0);
   const newBalance = currentBalance + importAmountSum;

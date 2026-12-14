@@ -1,8 +1,9 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { format, subMonths, addMonths } from 'date-fns';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { db } from '../../db';
+import { useAppSettings } from '../../context/SettingsContext';
 import { MetricCard, TooltipIcon } from './ReportingShared';
 import type { ForecastTabProps } from './types';
 
@@ -35,33 +36,68 @@ export function ForecastTab({
   accountTypes,
   metrics,
   formatRoundedAmount,
-  settings,
   compactView,
 }: ForecastTabProps) {
-  const getSetting = <T,>(key: string, defaultValue: T): T => {
-    if (!settings) return defaultValue;
-    const s = settings.find(item => item.key === key);
-    return s !== undefined ? (s.value as T) : defaultValue;
+  const appSettings = useAppSettings();
+  const hasUserModifiedRef = useRef(false);
+
+  const [horizonYears, setHorizonYears] = useState<number>(appSettings.forecast_horizonYears);
+  const [expandedYears, setExpandedYears] = useState<Record<string, boolean>>({});
+  const [samplingPeriodMonths, setSamplingPeriodMonths] = useState<number>(appSettings.forecast_samplingPeriodMonths);
+
+  const [salaryGrowth, setSalaryGrowth] = useState<number>(appSettings.forecast_salaryGrowth);
+  const [inflation, setInflation] = useState<number>(appSettings.forecast_inflation);
+  const [realEstateGrowth, setRealEstateGrowth] = useState<number>(appSettings.forecast_realEstateGrowth);
+  const [investmentReturn, setInvestmentReturn] = useState<number>(appSettings.forecast_investmentReturn);
+
+  const [incomeJumpEnabled, setIncomeJumpEnabled] = useState<boolean>(appSettings.forecast_incomeJumpEnabled);
+  const [incomeJumpPercent, setIncomeJumpPercent] = useState<number>(appSettings.forecast_incomeJumpPercent);
+  const [incomeJumpMonthOffset, setIncomeJumpMonthOffset] = useState<number>(appSettings.forecast_incomeJumpMonthOffset);
+
+  const [expenseJumpEnabled, setExpenseJumpEnabled] = useState<boolean>(appSettings.forecast_expenseJumpEnabled);
+  const [expenseJumpPercent, setExpenseJumpPercent] = useState<number>(appSettings.forecast_expenseJumpPercent);
+  const [expenseJumpMonthOffset, setExpenseJumpMonthOffset] = useState<number>(appSettings.forecast_expenseJumpMonthOffset);
+
+  // Sync from stored settings if they finish loading after initial mount, without dirtying DB
+  useEffect(() => {
+    if (!appSettings.isLoaded || hasUserModifiedRef.current) return;
+    setHorizonYears(appSettings.forecast_horizonYears);
+    setSamplingPeriodMonths(appSettings.forecast_samplingPeriodMonths);
+    setSalaryGrowth(appSettings.forecast_salaryGrowth);
+    setInflation(appSettings.forecast_inflation);
+    setRealEstateGrowth(appSettings.forecast_realEstateGrowth);
+    setInvestmentReturn(appSettings.forecast_investmentReturn);
+    setIncomeJumpEnabled(appSettings.forecast_incomeJumpEnabled);
+    setIncomeJumpPercent(appSettings.forecast_incomeJumpPercent);
+    setIncomeJumpMonthOffset(appSettings.forecast_incomeJumpMonthOffset);
+    setExpenseJumpEnabled(appSettings.forecast_expenseJumpEnabled);
+    setExpenseJumpPercent(appSettings.forecast_expenseJumpPercent);
+    setExpenseJumpMonthOffset(appSettings.forecast_expenseJumpMonthOffset);
+  }, [
+    appSettings.isLoaded,
+    appSettings.forecast_horizonYears,
+    appSettings.forecast_samplingPeriodMonths,
+    appSettings.forecast_salaryGrowth,
+    appSettings.forecast_inflation,
+    appSettings.forecast_realEstateGrowth,
+    appSettings.forecast_investmentReturn,
+    appSettings.forecast_incomeJumpEnabled,
+    appSettings.forecast_incomeJumpPercent,
+    appSettings.forecast_incomeJumpMonthOffset,
+    appSettings.forecast_expenseJumpEnabled,
+    appSettings.forecast_expenseJumpPercent,
+    appSettings.forecast_expenseJumpMonthOffset,
+  ]);
+
+  const markModifiedAndSet = <T,>(setter: React.Dispatch<React.SetStateAction<T>>, value: T) => {
+    hasUserModifiedRef.current = true;
+    setter(value);
   };
 
-  const [horizonYears, setHorizonYears] = useState<number>(getSetting('forecast_horizonYears', 5));
-  const [expandedYears, setExpandedYears] = useState<Record<string, boolean>>({});
-  const [samplingPeriodMonths, setSamplingPeriodMonths] = useState<number>(getSetting('forecast_samplingPeriodMonths', 12));
-
-  const [salaryGrowth, setSalaryGrowth] = useState<number>(getSetting('forecast_salaryGrowth', 2));
-  const [inflation, setInflation] = useState<number>(getSetting('forecast_inflation', 2));
-  const [realEstateGrowth, setRealEstateGrowth] = useState<number>(getSetting('forecast_realEstateGrowth', 3));
-  const [investmentReturn, setInvestmentReturn] = useState<number>(getSetting('forecast_investmentReturn', 5));
-
-  const [incomeJumpEnabled, setIncomeJumpEnabled] = useState<boolean>(getSetting('forecast_incomeJumpEnabled', false));
-  const [incomeJumpPercent, setIncomeJumpPercent] = useState<number>(getSetting('forecast_incomeJumpPercent', 0));
-  const [incomeJumpMonthOffset, setIncomeJumpMonthOffset] = useState<number>(getSetting('forecast_incomeJumpMonthOffset', 12));
-
-  const [expenseJumpEnabled, setExpenseJumpEnabled] = useState<boolean>(getSetting('forecast_expenseJumpEnabled', false));
-  const [expenseJumpPercent, setExpenseJumpPercent] = useState<number>(getSetting('forecast_expenseJumpPercent', 0));
-  const [expenseJumpMonthOffset, setExpenseJumpMonthOffset] = useState<number>(getSetting('forecast_expenseJumpMonthOffset', 12));
-
+  // Persist forecast preferences only after explicit user interaction
   useEffect(() => {
+    if (!hasUserModifiedRef.current) return;
+
     const entries: [string, number | boolean][] = [
       ['forecast_horizonYears', horizonYears],
       ['forecast_samplingPeriodMonths', samplingPeriodMonths],
@@ -78,7 +114,7 @@ export function ForecastTab({
     ];
 
     const dirtyEntries = entries.filter(([key, val]) => {
-      const existing = settings?.find(s => s.key === key);
+      const existing = appSettings.settings?.find(s => s.key === key);
       return existing?.value !== val;
     });
 
@@ -106,7 +142,7 @@ export function ForecastTab({
     expenseJumpEnabled,
     expenseJumpPercent,
     expenseJumpMonthOffset,
-    settings,
+    appSettings.settings,
   ]);
 
   const toggleYear = (index: string) => {
@@ -348,7 +384,7 @@ export function ForecastTab({
                 max="30"
                 step="1"
                 value={horizonYears}
-                onChange={(e) => setHorizonYears(parseInt(e.target.value, 10))}
+                onChange={(e) => markModifiedAndSet(setHorizonYears, parseInt(e.target.value, 10))}
                 className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
               />
               <span className="text-sm font-semibold w-6 text-right">{horizonYears}</span>
@@ -367,7 +403,7 @@ export function ForecastTab({
                 max="60"
                 step="1"
                 value={samplingPeriodMonths}
-                onChange={(e) => setSamplingPeriodMonths(parseInt(e.target.value, 10))}
+                onChange={(e) => markModifiedAndSet(setSamplingPeriodMonths, parseInt(e.target.value, 10))}
                 className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
               />
               <span className="text-sm font-semibold w-6 text-right">{samplingPeriodMonths}</span>
@@ -381,7 +417,7 @@ export function ForecastTab({
               type="number"
               step="0.1"
               value={salaryGrowth}
-              onChange={(e) => setSalaryGrowth(parseFloat(e.target.value) || 0)}
+              onChange={(e) => markModifiedAndSet(setSalaryGrowth, parseFloat(e.target.value) || 0)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
             />
           </div>
@@ -393,7 +429,7 @@ export function ForecastTab({
               type="number"
               step="0.1"
               value={inflation}
-              onChange={(e) => setInflation(parseFloat(e.target.value) || 0)}
+              onChange={(e) => markModifiedAndSet(setInflation, parseFloat(e.target.value) || 0)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
             />
           </div>
@@ -405,7 +441,7 @@ export function ForecastTab({
               type="number"
               step="0.1"
               value={realEstateGrowth}
-              onChange={(e) => setRealEstateGrowth(parseFloat(e.target.value) || 0)}
+              onChange={(e) => markModifiedAndSet(setRealEstateGrowth, parseFloat(e.target.value) || 0)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
             />
           </div>
@@ -417,7 +453,7 @@ export function ForecastTab({
               type="number"
               step="0.1"
               value={investmentReturn}
-              onChange={(e) => setInvestmentReturn(parseFloat(e.target.value) || 0)}
+              onChange={(e) => markModifiedAndSet(setInvestmentReturn, parseFloat(e.target.value) || 0)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
             />
           </div>
@@ -428,7 +464,7 @@ export function ForecastTab({
             <input
               type="checkbox"
               checked={incomeJumpEnabled}
-              onChange={(e) => setIncomeJumpEnabled(e.target.checked)}
+              onChange={(e) => markModifiedAndSet(setIncomeJumpEnabled, e.target.checked)}
               className="rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
             />
             <span className="font-medium text-sm text-slate-900 dark:text-slate-100">Simulate Income Jump</span>
@@ -445,7 +481,7 @@ export function ForecastTab({
                     max="300"
                     step="5"
                     value={incomeJumpPercent}
-                    onChange={(e) => setIncomeJumpPercent(parseInt(e.target.value, 10))}
+                    onChange={(e) => markModifiedAndSet(setIncomeJumpPercent, parseInt(e.target.value, 10))}
                     className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                   />
                   <span className="text-sm font-semibold w-12 text-right">
@@ -460,7 +496,7 @@ export function ForecastTab({
                   type="number"
                   min="0"
                   value={incomeJumpMonthOffset}
-                  onChange={(e) => setIncomeJumpMonthOffset(parseInt(e.target.value, 10) || 0)}
+                  onChange={(e) => markModifiedAndSet(setIncomeJumpMonthOffset, parseInt(e.target.value, 10) || 0)}
                   className="w-full sm:w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
                 />
               </div>
@@ -471,7 +507,7 @@ export function ForecastTab({
             <input
               type="checkbox"
               checked={expenseJumpEnabled}
-              onChange={(e) => setExpenseJumpEnabled(e.target.checked)}
+              onChange={(e) => markModifiedAndSet(setExpenseJumpEnabled, e.target.checked)}
               className="rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
             />
             <span className="font-medium text-sm text-slate-900 dark:text-slate-100">Simulate Expense Jump</span>
@@ -488,7 +524,7 @@ export function ForecastTab({
                     max="300"
                     step="5"
                     value={expenseJumpPercent}
-                    onChange={(e) => setExpenseJumpPercent(parseInt(e.target.value, 10))}
+                    onChange={(e) => markModifiedAndSet(setExpenseJumpPercent, parseInt(e.target.value, 10))}
                     className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                   />
                   <span className="text-sm font-semibold w-12 text-right">
@@ -503,7 +539,7 @@ export function ForecastTab({
                   type="number"
                   min="0"
                   value={expenseJumpMonthOffset}
-                  onChange={(e) => setExpenseJumpMonthOffset(parseInt(e.target.value, 10) || 0)}
+                  onChange={(e) => markModifiedAndSet(setExpenseJumpMonthOffset, parseInt(e.target.value, 10) || 0)}
                   className="w-full sm:w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
                 />
               </div>
