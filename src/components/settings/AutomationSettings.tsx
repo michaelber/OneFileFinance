@@ -116,6 +116,16 @@ export function AutomationSettings() {
     return { totalCounts: total, filteredCounts: filtered };
   }, [sortedRules, searchMatchingRules]);
 
+  const sidebarCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) => {
+        const countDiff = (totalCounts.get(b.id!) || 0) - (totalCounts.get(a.id!) || 0);
+        if (countDiff !== 0) return countDiff;
+        return a.name.localeCompare(b.name);
+      }),
+    [categories, totalCounts]
+  );
+
   const displayedRules = useMemo(() => {
     if (selectedScope === 'all') return searchMatchingRules;
     return searchMatchingRules.filter(r => r.category_id === selectedScope);
@@ -475,7 +485,7 @@ export function AutomationSettings() {
             </button>
 
             <div className="pt-1 space-y-0.5">
-              {categories.map(cat => {
+              {sidebarCategories.map(cat => {
                 const total = totalCounts.get(cat.id!) || 0;
                 const matched = filteredCounts.get(cat.id!) || 0;
                 return (
