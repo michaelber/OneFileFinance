@@ -1,10 +1,31 @@
 import { db } from '../db';
 import { importInto } from 'dexie-export-import';
 
+const ALLOWED_STATIC_SETTINGS_KEYS = new Set([
+  'accentColor',
+  'topBarColor',
+  'homeCurrency',
+  'darkMode',
+  'compactView',
+  'numberFormat',
+  'appPasswordHash',
+  'appPasswordSalt',
+  'fileEncryptionEnabled',
+  'enableBanking_appId',
+  'enableBanking_privateKey'
+]);
+
+function isAllowedSettingKey(key: string): boolean {
+  return (
+    ALLOWED_STATIC_SETTINGS_KEYS.has(key) ||
+    key.startsWith('importMapping_') ||
+    key.startsWith('forecast_')
+  );
+}
+
 export async function generateExportData() {
   const allSettings = await db.settings.toArray();
-  const allowedSettingsKeys = ['accentColor', 'topBarColor', 'homeCurrency', 'darkMode', 'compactView', 'numberFormat', 'appPasswordHash', 'appPasswordSalt', 'fileEncryptionEnabled', 'enableBanking_appId', 'enableBanking_privateKey'];
-  const allowedSettingsOnly = allSettings.filter(s => allowedSettingsKeys.includes(s.key));
+  const allowedSettingsOnly = allSettings.filter(s => isAllowedSettingKey(s.key));
 
   const data: any = {
     transactions: await db.transactions.toArray(),
@@ -54,6 +75,7 @@ export async function processImportData(text: string) {
     await db.category_rules.clear();
     await db.account_types.clear();
     await db.recurring_transactions.clear();
+    await db.settings.clear();
     
     // Cleanse imported data
     for (const table of ['transactions', 'accounts', 'categories', 'category_rules', 'account_types', 'recurring_transactions']) {
@@ -79,9 +101,8 @@ export async function processImportData(text: string) {
     
     if (data.settings && Array.isArray(data.settings)) {
       for (const s of data.settings) {
-        // Only accept explicitly allowed settings (UI and security flags)
-        const allowedSettingsKeys = ['accentColor', 'topBarColor', 'homeCurrency', 'darkMode', 'compactView', 'numberFormat', 'appPasswordHash', 'appPasswordSalt', 'fileEncryptionEnabled', 'enableBanking_appId', 'enableBanking_privateKey'];
-        if (allowedSettingsKeys.includes(s.key)) {
+        // Only accept explicitly allowed settings (UI, security, mappings, and forecast config)
+        if (s && typeof s.key === 'string' && isAllowedSettingKey(s.key)) {
            await db.settings.put({ key: s.key, value: s.value, updated_at: Date.now() });
         }
       }

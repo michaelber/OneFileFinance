@@ -8,6 +8,7 @@ import { parse, isValid, format, differenceInDays, parseISO } from 'date-fns';
 import { cn } from '../lib/utils';
 import { parseAmount, formatAmount } from '../lib/formatters';
 import { categorizeDescription } from '../lib/categorization';
+import { useToast } from './Toast';
 
 interface ImportViewProps {
   onBack: () => void;
@@ -40,6 +41,7 @@ interface ProcessedRow {
 }
 
 export function ImportView({ onBack, initialAccountId, initialFile, onImportComplete }: ImportViewProps) {
+  const { showToast } = useToast();
   const [step, setStep] = useState<Step>('upload');
   const [file, setFile] = useState<File | null>(initialFile || null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
@@ -226,6 +228,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     handleFile(file);
   };
@@ -235,25 +238,43 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
   };
 
   const parseDate = (dateStr: string): string | null => {
-    if (!dateStr) return null;
-    
-    // Handle Excel serial dates
-    if (!isNaN(Number(dateStr)) && Number(dateStr) > 20000) {
-      const excelEpoch = new Date(1899, 11, 30);
-      const d = new Date(excelEpoch.getTime() + Number(dateStr) * 86400000);
+    const trimmed = String(dateStr || '').trim();
+    if (!trimmed) return null;
+
+    // 1. Standard ISO YYYY-MM-DD (or YYYY-MM-DDTHH:mm...)
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      const d = parseISO(trimmed);
       if (isValid(d)) return format(d, 'yyyy-MM-dd');
     }
 
-    // Try standard ISO
-    let d = parseISO(dateStr);
-    if (isValid(d)) return format(d, 'yyyy-MM-dd');
-    
-    // Try some common formats
-    const formats = ['dd.MM.yyyy', 'MM/dd/yyyy', 'yyyy/MM/dd', 'dd-MM-yyyy', 'dd/MM/yyyy'];
-    for (const fmt of formats) {
-      d = parse(dateStr, fmt, new Date());
+    // 2. Compact YYYYMMDD (must run before Excel serial check since e.g. 20240115 > 20000)
+    if (/^\d{8}$/.test(trimmed)) {
+      const d = parse(trimmed, 'yyyyMMdd', new Date());
       if (isValid(d)) return format(d, 'yyyy-MM-dd');
     }
+
+    // 3. Common delimited date formats
+    const formats = ['dd.MM.yyyy', 'd.M.yyyy', 'MM/dd/yyyy', 'M/d/yyyy', 'yyyy/MM/dd', 'dd-MM-yyyy', 'dd/MM/yyyy'];
+    for (const fmt of formats) {
+      const d = parse(trimmed, fmt, new Date());
+      if (isValid(d)) return format(d, 'yyyy-MM-dd');
+    }
+
+    // 4. Excel serial dates (roughly 1954-2173) using UTC arithmetic to avoid DST off-by-one
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const serial = Number(trimmed);
+      if (serial > 20000 && serial < 100000) {
+        const utcMs = Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000;
+        const d = new Date(utcMs);
+        if (isValid(d)) {
+          const y = d.getUTCFullYear();
+          const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+          const day = String(d.getUTCDate()).padStart(2, '0');
+          return `${y}-${m}-${day}`;
+        }
+      }
+    }
+
     return null;
   };
 
@@ -296,7 +317,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
       const errors: string[] = [];
       const dateStr = row[dateIdx]?.toString() || '';
       const amountStr = row[amountIdx]?.toString() || '';
-      const descStr = descIndices.map(idx => row[idx]?.toString() || '').join(' ').trim();
+      const descStr = descIndices.map(idx => row[idx]?.toString().trim() || '').filter(Boolean).join(' ').trim();
       const extIdStr = extIdIdx >= 0 ? row[extIdIdx]?.toString() : undefined;
       const accountStr = accountIdx >= 0 ? row[accountIdx]?.toString().trim() : undefined;
       const categoryStr = categoryIdx >= 0 ? row[categoryIdx]?.toString().trim() : undefined;
@@ -372,13 +393,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
     });
 
     setProcessedRows(processed);
-    
-    const allValid = processed.every(r => r.status === 'valid');
-    if (allValid && processed.length > 0) {
-      executeImport(processed);
-    } else {
-      setStep('preview');
-    }
+    setStep('preview');
   };
 
   const executeImport = async (rowsToProcess: ProcessedRow[] = processedRows) => {
@@ -398,7 +413,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
       }
     } catch (error) {
       console.error("Import failed:", error);
-      alert("Import failed. Please check the console for details.");
+      showToast({ type: 'error', message: "Import failed. Please check the console for details." });
     }
   };
 
@@ -445,7 +460,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-100"
                   >
                     <option value="">Select an account (Optional)...</option>
-                    {accounts?.map(a => (
+                    {accounts?.filter(a => !a.is_archived).map(a => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
                   </select>
@@ -462,7 +477,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                   <p className="text-slate-900 dark:text-slate-100 font-medium mb-1">
                     Click or drag file to upload
                   </p>
-                  <p className="text-slate-500 dark:text-slate-400 text-sm">Supports CSV and XLSX</p>
+                  <p className="text-slate-500 dark:text-slate-400 text-sm">Supports CSV, XLS, and XLSX</p>
                 </div>
               </>
             )}
@@ -564,7 +579,17 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                 </div>
               </div>
 
-              <div className="mt-8 flex justify-end">
+              <div className="mt-8 flex justify-between items-center">
+                <button
+                  onClick={() => {
+                    setStep('upload');
+                    setParsedData(null);
+                    setFile(null);
+                  }}
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-sm font-bold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                >
+                  Change File / Account
+                </button>
                 <button
                   onClick={() => processData()}
                   disabled={!mapping.date || !mapping.amount || mapping.description.length === 0 || (!selectedAccountId && !mapping.account)}
@@ -731,7 +756,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                           {row.status === 'invalid' && <span className="inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400">Invalid</span>}
                         </td>
                         <td className="px-4 py-2 text-slate-700 dark:text-slate-300">{row.parsed?.date || row.original[parsedData!.headers.indexOf(mapping.date)]}</td>
-                        <td className="px-4 py-2 text-slate-700 dark:text-slate-300">{row.parsed?.amount || row.original[parsedData!.headers.indexOf(mapping.amount)]}</td>
+                        <td className="px-4 py-2 text-slate-700 dark:text-slate-300">{row.parsed?.amount !== undefined ? formatAmount(row.parsed.amount, homeCurrency, numberFormat) : row.original[parsedData!.headers.indexOf(mapping.amount)]}</td>
                         <td className="px-4 py-2 text-slate-700 dark:text-slate-300 truncate max-w-xs">{row.parsed?.description || row.original[parsedData!.headers.indexOf(mapping.description[0])]}</td>
                         <td className="px-4 py-2 text-slate-700 dark:text-slate-300 truncate max-w-xs">{row.parsed?.account_id ? accounts?.find(a => a.id === row.parsed?.account_id)?.name : (mapping.account ? row.original[parsedData!.headers.indexOf(mapping.account)] : '')}</td>
                         <td className="px-4 py-2 text-slate-700 dark:text-slate-300 truncate max-w-xs">{row.parsed?.category_id ? categories?.find(c => c.id === row.parsed?.category_id)?.name : (mapping.category ? row.original[parsedData!.headers.indexOf(mapping.category)] : '')}</td>

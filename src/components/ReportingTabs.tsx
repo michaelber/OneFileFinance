@@ -3,11 +3,11 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, ComposedChart, Legend, PieChart, Pie, Cell
 } from 'recharts';
-import { format, parseISO, startOfMonth, endOfMonth, eachMonthOfInterval, subMonths, addMonths } from 'date-fns';
+import { format, parseISO, startOfMonth, endOfMonth, eachMonthOfInterval, subMonths, addMonths, isValid } from 'date-fns';
 import * as Icons from 'lucide-react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, ArrowUpRight } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { calculateCapitalGains, calculateAverages } from '../lib/reportingUtils';
+import { calculateCapitalGains, calculateAverages, extractDescriptionGroup } from '../lib/reportingUtils';
 import { db } from '../db';
 
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#8dd1e1', '#a4de6c', '#d0ed57'];
@@ -44,18 +44,23 @@ export function NetWorthTab({ transactions, metrics, formatRoundedAmount }: any)
     let maxDateStr = '0000-00-00';
 
     transactions.forEach((t: any) => {
-      if (!t.date) return;
+      if (!t.date || !/^\d{4}-\d{2}-\d{2}/.test(t.date)) return;
+      const d = parseISO(t.date);
+      if (!isValid(d)) return;
       const monthKey = t.date.substring(0, 7);
       monthlyTotals[monthKey] = (monthlyTotals[monthKey] || 0) + t.amount;
       if (t.date < minDateStr) minDateStr = t.date;
       if (t.date > maxDateStr) maxDateStr = t.date;
     });
 
+    if (minDateStr === '9999-99-99') return [];
+
     const todayStr = new Date().toISOString().substring(0, 10);
     if (todayStr > maxDateStr) maxDateStr = todayStr;
 
     const earliest = parseISO(minDateStr);
     const latest = parseISO(maxDateStr);
+    if (!isValid(earliest) || !isValid(latest)) return [];
     
     const months = eachMonthOfInterval({ start: startOfMonth(earliest), end: endOfMonth(latest) });
     
@@ -85,6 +90,11 @@ export function NetWorthTab({ transactions, metrics, formatRoundedAmount }: any)
 
       <div className="bg-white dark:bg-slate-900 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm mt-8">
         <h3 className="text-lg font-semibold mb-4 text-slate-900 dark:text-slate-100">Cumulative Net Worth</h3>
+        {cumulativeData.length === 0 ? (
+          <div className="h-[400px] flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+            No transactions available to display net worth history.
+          </div>
+        ) : (
         <div className="h-[400px] w-full min-w-0">
           <ResponsiveContainer width="99%" height={400}>
             <LineChart data={cumulativeData}>
@@ -93,12 +103,13 @@ export function NetWorthTab({ transactions, metrics, formatRoundedAmount }: any)
               <YAxis stroke="#64748b" fontSize={12} tickFormatter={(val) => formatRoundedAmount(val)} />
               <Tooltip 
                 formatter={(value: number) => formatRoundedAmount(value)}
-                contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }}
+                contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc', borderRadius: '0.5rem' }}
               />
               <Line type="monotone" dataKey="amount" stroke="#3b82f6" strokeWidth={2} dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
+        )}
       </div>
     </>
   );
@@ -168,45 +179,51 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
     });
 
     const years = Object.keys(yearlyTotals).map(Number).sort((a, b) => b - a);
-    const data: any[] = [];
+    const chartData: any[] = [];
+    const yearlyTableData: any[] = [];
 
     years.forEach(year => {
       const { income, expenses } = yearlyTotals[year];
       const savingsRate = income > 0 ? ((income + expenses) / income) * 100 : 0;
-      
-      data.push({
+
+      const yearRow = {
         date: year.toString(),
         isYear: true,
         year,
         income,
         expenses,
-        savingsRate: Math.max(0, savingsRate)
-      });
-      
+        savingsRate
+      };
+      chartData.push(yearRow);
+      yearlyTableData.push(yearRow);
+
       if (expandedSavingsYears[year]) {
         for (let month = 0; month < 12; month++) {
           const monthStr = (month + 1).toString().padStart(2, '0');
           const monthKey = `${year}-${monthStr}`;
           const mData = monthlyTotals[monthKey];
           if (!mData) continue;
-          
+
           const { income: mIncome, expenses: mExpenses } = mData;
           const mSavingsRate = mIncome > 0 ? ((mIncome + mExpenses) / mIncome) * 100 : 0;
-          
-          data.push({
+
+          chartData.push({
             date: format(new Date(year, month), 'MMM yyyy'),
             isYear: false,
             year,
             income: mIncome,
             expenses: mExpenses,
-            savingsRate: Math.max(0, mSavingsRate)
+            savingsRate: mSavingsRate
           });
         }
       }
     });
-    
-    return data;
+
+    return { chartData, yearlyTableData };
   }, [transactions, expandedSavingsYears, categories]);
+
+  const chartSeries = Array.isArray(incomeExpenseData) ? [] : incomeExpenseData.chartData;
+  const tableYears = Array.isArray(incomeExpenseData) ? [] : incomeExpenseData.yearlyTableData;
 
   return (
     <>
@@ -225,7 +242,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
         <div className="h-[400px] w-full min-w-0">
           <ResponsiveContainer width="99%" height={400}>
             <ComposedChart 
-              data={incomeExpenseData}
+              data={chartSeries}
               stackOffset="sign"
             >
               <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
@@ -278,7 +295,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
             <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
               <tr>
                 <th className={cn("px-6 font-medium", compactView ? "py-1.5" : "py-3")}>Metric</th>
-                {incomeExpenseData.filter((d: any) => d.isYear).map((d: any) => (
+                {tableYears.map((d: any) => (
                   <th key={d.year} className={cn("px-6 font-medium text-right", compactView ? "py-1.5" : "py-3")}>{d.year}</th>
                 ))}
               </tr>
@@ -286,7 +303,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                 <td className={cn("px-6 font-medium text-slate-900 dark:text-slate-100", compactView ? "py-1" : "py-4")}>Income</td>
-                {incomeExpenseData.filter((d: any) => d.isYear).map((d: any) => (
+                {tableYears.map((d: any) => (
                   <td key={d.year} className={cn("px-6 text-right text-emerald-600 dark:text-emerald-400", compactView ? "py-1" : "py-4")}>
                     {formatRoundedAmount(d.income)}
                   </td>
@@ -294,7 +311,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
               </tr>
               <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                 <td className={cn("px-6 font-medium text-slate-900 dark:text-slate-100", compactView ? "py-1" : "py-4")}>Expenses</td>
-                {incomeExpenseData.filter((d: any) => d.isYear).map((d: any) => (
+                {tableYears.map((d: any) => (
                   <td key={d.year} className={cn("px-6 text-right text-red-600 dark:text-red-400", compactView ? "py-1" : "py-4")}>
                     {formatRoundedAmount(d.expenses)}
                   </td>
@@ -302,7 +319,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
               </tr>
               <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                 <td className={cn("px-6 font-medium text-slate-900 dark:text-slate-100", compactView ? "py-1" : "py-4")}>Delta</td>
-                {incomeExpenseData.filter((d: any) => d.isYear).map((d: any) => {
+                {tableYears.map((d: any) => {
                   const delta = d.income + d.expenses;
                   return (
                     <td key={d.year} className={cn("px-6 text-right font-medium", compactView ? "py-1" : "py-4", delta < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
@@ -313,7 +330,7 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
               </tr>
               <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors bg-slate-50/50 dark:bg-slate-900/50">
                 <td className={cn("px-6 font-medium text-slate-900 dark:text-slate-100", compactView ? "py-1" : "py-4")}>Savings Rate</td>
-                {incomeExpenseData.filter((d: any) => d.isYear).map((d: any) => (
+                {tableYears.map((d: any) => (
                   <td key={d.year} className={cn("px-6 text-right font-medium text-slate-900 dark:text-slate-100", compactView ? "py-1" : "py-4")}>
                     {d.savingsRate.toFixed(1)}%
                   </td>
@@ -565,9 +582,9 @@ export function CategoriesTab({ transactions, categories, accounts, formatRounde
     const yearsSet = new Set<number>();
     
     transactions.forEach((t: any) => {
-      if (!t.date) return;
+      if (!t.date || !/^\d{4}-\d{2}-\d{2}/.test(t.date)) return;
       const year = parseInt(t.date.substring(0, 4), 10);
-      yearsSet.add(year);
+      if (!isNaN(year)) yearsSet.add(year);
     });
     const years = Array.from(yearsSet).sort((a, b) => b - a);
     const months = Array.from({ length: 12 }, (_, i) => i);
@@ -591,13 +608,14 @@ export function CategoriesTab({ transactions, categories, accounts, formatRounde
     });
 
     transactions.forEach((t: any) => {
-      if (!t.date) return;
+      if (!t.date || !/^\d{4}-\d{2}-\d{2}/.test(t.date)) return;
       const year = parseInt(t.date.substring(0, 4), 10);
       const month = parseInt(t.date.substring(5, 7), 10) - 1;
+      if (isNaN(year) || isNaN(month) || month < 0 || month > 11) return;
       const catId = t.category_id || 'uncategorized';
       const accId = t.account_id || 'unassigned';
 
-      if (data[catId]) {
+      if (data[catId] && data[catId].years[year]) {
         data[catId].total += t.amount;
         data[catId].years[year].total += t.amount;
         data[catId].years[year].months[month] += t.amount;
@@ -676,21 +694,23 @@ export function CategoriesTab({ transactions, categories, accounts, formatRounde
             <span className="text-sm text-slate-600 dark:text-slate-400">Show averages</span>
           </label>
           
-          <div className="flex items-center gap-2">
-            <label className="text-sm text-slate-500 dark:text-slate-400">Years to show: {visibleYearsCount}</label>
-            <input 
-              type="range" 
-              min="1" 
-              max={pivotData.years.length} 
-              value={visibleYearsCount === 'All' ? pivotData.years.length : visibleYearsCount}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                if (val === pivotData.years.length) setVisibleYearsCount('All');
-                else setVisibleYearsCount(val);
-              }}
-              className="w-32"
-            />
-          </div>
+          {pivotData.years.length > 1 && (
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-slate-500 dark:text-slate-400">Years to show: {visibleYearsCount}</label>
+              <input 
+                type="range" 
+                min="1" 
+                max={pivotData.years.length} 
+                value={visibleYearsCount === 'All' ? pivotData.years.length : Math.min(visibleYearsCount, pivotData.years.length)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (val === pivotData.years.length) setVisibleYearsCount('All');
+                  else setVisibleYearsCount(val);
+                }}
+                className="w-32"
+              />
+            </div>
+          )}
         </div>
       </div>
       <div className="overflow-x-auto">
@@ -873,7 +893,7 @@ export function CategoriesTab({ transactions, categories, accounts, formatRounde
   );
 }
 
-export function CategoryDetailsTab({ transactions, categories, accounts, formatRoundedAmount, formatExactAmount, compactView, initialFilters }: any) {
+export function CategoryDetailsTab({ transactions, categories, accounts, formatRoundedAmount, formatExactAmount, compactView, initialFilters, onTransactionClick }: any) {
   const [selectedCategory, setSelectedCategory] = useState<string>(initialFilters?.categoryId || 'all');
   const [selectedAccount, setSelectedAccount] = useState<string>(initialFilters?.accountId || 'all');
   const [startDate, setStartDate] = useState<string>('');
@@ -953,16 +973,11 @@ export function CategoryDetailsTab({ transactions, categories, accounts, formatR
     const groups: Record<string, { keyword: string, total: number, transactions: any[] }> = {};
     
     txs.forEach((t: any) => {
-      const desc = t.description || '';
-      // Find first word, handle special characters gracefully.
-      const firstWordRaw = desc.trim().split(/[\s-]+/)[0] || 'Unknown';
-      // remove any non-alphanumeric trailing/leading chars for clean grouping if desired, but lowercasing is enough usually
-      const keywordLower = firstWordRaw.toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
-      const groupKey = keywordLower || 'unknown';
+      const { key: groupKey, label } = extractDescriptionGroup(t.description);
 
       if (!groups[groupKey]) {
         groups[groupKey] = { 
-          keyword: firstWordRaw.charAt(0).toUpperCase() + firstWordRaw.slice(1).toLowerCase(), 
+          keyword: label, 
           total: 0, 
           transactions: [] 
         };
@@ -1075,10 +1090,23 @@ export function CategoryDetailsTab({ transactions, categories, accounts, formatR
               </tr>
             ) : (
               groupedData.map(group => group.transactions.length === 1 ? (
-                <tr key={group.transactions[0].id || group.keyword} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                  <td className={cn("px-6 font-medium text-slate-700 dark:text-slate-300 flex items-center", compactView ? "py-2" : "py-4")}>
-                    <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs font-normal">{group.transactions[0].date}</span>
-                    {group.transactions[0].description}
+                <tr
+                  key={group.transactions[0].id || group.keyword}
+                  onClick={() => onTransactionClick?.(group.transactions[0])}
+                  title={onTransactionClick ? 'Click to view or edit in ledger' : undefined}
+                  className={cn(
+                    "transition-colors group",
+                    onTransactionClick ? "cursor-pointer hover:bg-blue-50/50 dark:hover:bg-blue-900/20" : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                  )}
+                >
+                  <td className={cn("px-6 font-medium text-slate-700 dark:text-slate-300 flex items-center justify-between gap-2", compactView ? "py-2" : "py-4")}>
+                    <div className="flex items-center min-w-0">
+                      <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs font-normal shrink-0">{group.transactions[0].date}</span>
+                      <span className="truncate">{group.transactions[0].description}</span>
+                    </div>
+                    {onTransactionClick && (
+                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                    )}
                   </td>
                   <td className={cn("px-6 text-right font-medium", compactView ? "py-2" : "py-4", group.total < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
                     {formatExactAmount(group.total)}
@@ -1113,10 +1141,23 @@ export function CategoryDetailsTab({ transactions, categories, accounts, formatR
                     </td>
                   </tr>
                   {expandedGroups[group.keyword] && group.transactions.map((t: any) => (
-                    <tr key={t.id} className="bg-slate-50/50 dark:bg-slate-900/30">
-                      <td className={cn("px-6 pl-12 text-slate-600 dark:text-slate-300", compactView ? "py-1.5" : "py-2")}>
-                        <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs">{t.date}</span>
-                        {t.description}
+                    <tr
+                      key={t.id}
+                      onClick={() => onTransactionClick?.(t)}
+                      title={onTransactionClick ? 'Click to view or edit in ledger' : undefined}
+                      className={cn(
+                        "bg-slate-50/50 dark:bg-slate-900/30 transition-colors group",
+                        onTransactionClick && "cursor-pointer hover:bg-blue-50/60 dark:hover:bg-blue-900/20"
+                      )}
+                    >
+                      <td className={cn("px-6 pl-12 text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2", compactView ? "py-1.5" : "py-2")}>
+                        <div className="flex items-center min-w-0">
+                          <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs shrink-0">{t.date}</span>
+                          <span className="truncate">{t.description}</span>
+                        </div>
+                        {onTransactionClick && (
+                          <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                        )}
                       </td>
                       <td className={cn("px-6 text-right", compactView ? "py-1.5" : "py-2", t.amount < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
                         {formatExactAmount(t.amount)}
@@ -1179,22 +1220,38 @@ export function ForecastTab({ transactions, categories, accounts, accountTypes, 
   const [expenseJumpMonthOffset, setExpenseJumpMonthOffset] = useState(getSetting('forecast_expenseJumpMonthOffset', 12));
 
   useEffect(() => {
-    const updateSetting = async (key: string, value: any) => {
-      await db.settings.put({ key, value, updated_at: Date.now() });
-    };
-    updateSetting('forecast_horizonYears', horizonYears);
-    updateSetting('forecast_samplingPeriodMonths', samplingPeriodMonths);
-    updateSetting('forecast_salaryGrowth', salaryGrowth);
-    updateSetting('forecast_inflation', inflation);
-    updateSetting('forecast_realEstateGrowth', realEstateGrowth);
-    updateSetting('forecast_investmentReturn', investmentReturn);
-    updateSetting('forecast_incomeJumpEnabled', incomeJumpEnabled);
-    updateSetting('forecast_incomeJumpPercent', incomeJumpPercent);
-    updateSetting('forecast_incomeJumpMonthOffset', incomeJumpMonthOffset);
-    updateSetting('forecast_expenseJumpEnabled', expenseJumpEnabled);
-    updateSetting('forecast_expenseJumpPercent', expenseJumpPercent);
-    updateSetting('forecast_expenseJumpMonthOffset', expenseJumpMonthOffset);
-  }, [horizonYears, samplingPeriodMonths, salaryGrowth, inflation, realEstateGrowth, investmentReturn, incomeJumpEnabled, incomeJumpPercent, incomeJumpMonthOffset, expenseJumpEnabled, expenseJumpPercent, expenseJumpMonthOffset]);
+    const entries: [string, any][] = [
+      ['forecast_horizonYears', horizonYears],
+      ['forecast_samplingPeriodMonths', samplingPeriodMonths],
+      ['forecast_salaryGrowth', salaryGrowth],
+      ['forecast_inflation', inflation],
+      ['forecast_realEstateGrowth', realEstateGrowth],
+      ['forecast_investmentReturn', investmentReturn],
+      ['forecast_incomeJumpEnabled', incomeJumpEnabled],
+      ['forecast_incomeJumpPercent', incomeJumpPercent],
+      ['forecast_incomeJumpMonthOffset', incomeJumpMonthOffset],
+      ['forecast_expenseJumpEnabled', expenseJumpEnabled],
+      ['forecast_expenseJumpPercent', expenseJumpPercent],
+      ['forecast_expenseJumpMonthOffset', expenseJumpMonthOffset],
+    ];
+
+    const dirtyEntries = entries.filter(([key, val]) => {
+      const existing = settings?.find((s: any) => s.key === key);
+      return existing?.value !== val;
+    });
+
+    if (dirtyEntries.length === 0) return;
+
+    const timer = setTimeout(async () => {
+      await db.transaction('rw', db.settings, async () => {
+        for (const [key, value] of dirtyEntries) {
+          await db.settings.put({ key, value, updated_at: Date.now() });
+        }
+      });
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [horizonYears, samplingPeriodMonths, salaryGrowth, inflation, realEstateGrowth, investmentReturn, incomeJumpEnabled, incomeJumpPercent, incomeJumpMonthOffset, expenseJumpEnabled, expenseJumpPercent, expenseJumpMonthOffset, settings]);
 
   const toggleYear = (index: string) => {
     setExpandedYears(prev => ({ ...prev, [index]: !prev[index] }));
@@ -1256,12 +1313,16 @@ export function ForecastTab({ transactions, categories, accounts, accountTypes, 
     });
 
     const startOfData = Array.from(new Set([...Object.keys(monthlyIncome), ...Object.keys(monthlyExpenses)])).sort()[0] || currentMonthStr;
-    const monthsToConsider = [];
-    for (let i = 0; i < samplingPeriodMonths; i++) {
+    const monthsToConsider: string[] = [];
+    // Sample completed past months (i = 1..samplingPeriodMonths) so an incomplete current month doesn't skew averages
+    for (let i = 1; i <= samplingPeriodMonths; i++) {
         const k = format(subMonths(today, i), 'yyyy-MM');
         if (k >= startOfData) {
             monthsToConsider.push(k);
         }
+    }
+    if (monthsToConsider.length === 0 && (monthlyIncome[currentMonthStr] || monthlyExpenses[currentMonthStr])) {
+        monthsToConsider.push(currentMonthStr);
     }
     const divisor = Math.max(1, monthsToConsider.length);
     let totalSampledIncome = 0;
@@ -1384,7 +1445,13 @@ export function ForecastTab({ transactions, categories, accounts, accountTypes, 
     };
   }, [transactions, categories, metrics, horizonYears, samplingPeriodMonths, salaryGrowth, inflation, realEstateGrowth, investmentReturn, incomeJumpEnabled, incomeJumpPercent, incomeJumpMonthOffset, expenseJumpEnabled, expenseJumpPercent, expenseJumpMonthOffset, accounts]);
 
-  if (!forecastData) return null;
+  if (!forecastData) {
+    return (
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+        Add transactions to generate a financial forecast.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8 animate-fade-in">

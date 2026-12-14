@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type Transaction, type Account, type Category } from '../db';
 import { format, parseISO, isValid, parse } from 'date-fns';
-import { Check, X, Plus, Trash2, Search, Filter, ArrowUpDown, ChevronDown, AlertCircle, Tag, Repeat, Landmark } from 'lucide-react';
+import { Check, X, Plus, Trash2, Search, ArrowUpDown, ArrowUp, ArrowDown, ChevronDown, AlertCircle, Tag, Repeat, Landmark } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ICON_MAP } from '../constants';
 
 import { formatAmount, getDecimalSeparator, parseAmount } from '../lib/formatters';
 import { categorizeDescription } from '../lib/categorization';
+import { useToast } from './Toast';
+
+type SortKey = 'date' | 'amount' | 'category' | 'account';
 
 interface TransactionTableProps {
   accountId?: number;
@@ -17,6 +20,7 @@ interface TransactionTableProps {
   accountBalance: number;
   newTransactionIds?: number[];
   onSyncBankClick?: () => void;
+  focusTransactionRequest?: { transactionId: number; nonce: number } | null;
 }
 
 interface TypeAheadSelectProps {
@@ -270,6 +274,7 @@ export function DateInput({ value, onChange, onKeyDown, onFocus, onBlur, autoFoc
 
   const handleBlur = () => {
     handleCommit(inputValue);
+    setInputValue(formatToDisplay(value));
     onBlur?.();
   };
 
@@ -323,6 +328,7 @@ export function AmountInput({ value, onChange, onKeyDown, onFocus, onBlur, autoF
 
   const handleBlur = () => {
     handleCommit(inputValue);
+    setInputValue(formatToDisplay(value));
     onBlur?.();
   };
 
@@ -334,10 +340,7 @@ export function AmountInput({ value, onChange, onKeyDown, onFocus, onBlur, autoF
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/[^0-9.,-]/g, '');
-    const dots = (val.match(/\./g) || []).length;
-    const commas = (val.match(/,/g) || []).length;
-    if (dots + commas > 1) return;
+    const val = e.target.value.replace(/[^0-9.,+-]/g, '');
     setInputValue(val);
   };
 
@@ -421,6 +424,7 @@ interface TransactionRowProps {
   formatCurrency: (amount: number) => string;
   numberFormat: string;
   isNewTransaction?: boolean;
+  isHighlighted?: boolean;
   isSelected: boolean;
   onSelect: (id: number, shiftKey: boolean, isDrag?: boolean) => void;
   isDragging: boolean;
@@ -443,6 +447,7 @@ const TransactionRow = React.memo(({
   formatCurrency,
   numberFormat,
   isNewTransaction,
+  isHighlighted,
   isSelected,
   onSelect,
   isDragging,
@@ -463,8 +468,10 @@ const TransactionRow = React.memo(({
     <tr 
       className={cn(
         "group hover:bg-slate-50/50 dark:hover:bg-slate-900/50 transition-colors",
+        compactView ? "h-9" : "h-11",
         activeCell?.id === t.id && "bg-blue-50/10 dark:bg-blue-900/10 z-20 relative",
         isNewTransaction && "bg-emerald-50 dark:bg-emerald-900/20",
+        isHighlighted && "bg-blue-50 dark:bg-blue-900/30 ring-2 ring-inset ring-blue-500/70",
         isSelected && "bg-blue-50/30 dark:bg-blue-900/20"
       )}
     >
@@ -634,7 +641,7 @@ const TransactionRow = React.memo(({
         {activeCell?.id === t.id && activeCell?.col === 4 ? (
           <TypeAheadSelect
             autoFocus
-            options={accounts?.map(a => ({ id: a.id!, name: a.name })) || []}
+            options={accounts?.filter(a => !a.is_archived || a.id === optimisticT.account_id).map(a => ({ id: a.id!, name: a.name })) || []}
             value={optimisticT.account_id}
             onChange={(id) => onUpdate('account_id', id)}
             onKeyDown={(e) => handleKeyDown(e, t.id!, 4)}
@@ -681,14 +688,14 @@ const TransactionRow = React.memo(({
   );
 });
 
-export function TransactionTable({ accountId, homeCurrency, numberFormat, accountBalance, newTransactionIds, onSyncBankClick }: TransactionTableProps) {
+export function TransactionTable({ accountId, homeCurrency, numberFormat, accountBalance, newTransactionIds, onSyncBankClick, focusTransactionRequest }: TransactionTableProps) {
+  const { showToast } = useToast();
   const transactions = useLiveQuery(
     () => {
-      let query = db.transactions.orderBy('date').reverse();
       if (accountId) {
-        return db.transactions.where('account_id').equals(accountId).reverse().sortBy('date');
+        return db.transactions.where('account_id').equals(accountId).toArray();
       }
-      return query.toArray();
+      return db.transactions.toArray();
     },
     [accountId]
   );
@@ -699,7 +706,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
   const settings = useLiveQuery(() => db.settings.toArray());
   const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
 
-  const uncategorizedCount = transactions?.filter(t => !t.category_id).length || 0;
+  const uncategorizedCount = useMemo(() => transactions?.filter(t => !t.category_id).length || 0, [transactions]);
 
   const [activeCell, setActiveCell] = useState<{ id: number | 'new'; col: number } | null>(null);
   const [focusSource, setFocusSource] = useState<'mouse' | 'keyboard' | null>(null);
@@ -707,7 +714,46 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
   const [searchQuery, setSearchQuery] = useState('');
   const [showUncategorizedOnly, setShowUncategorizedOnly] = useState(false);
   const [errorNotification, setErrorNotification] = useState<string | null>(null);
-  const [visibleCount, setVisibleCount] = useState(100);
+  const [sortConfig, setSortConfig] = useState<{ key: SortKey; direction: 'asc' | 'desc' }>({ key: 'date', direction: 'desc' });
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+  const scrollRafRef = useRef<number | null>(null);
+  const lastHandledFocusNonceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setViewportHeight(el.clientHeight || 600);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setViewportHeight(entry.contentRect.height || 600);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleContainerScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const nextScrollTop = e.currentTarget.scrollTop;
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      setScrollTop(nextScrollTop);
+      scrollRafRef.current = null;
+    });
+  }, []);
 
   useEffect(() => {
     if (uncategorizedCount === 0 && showUncategorizedOnly) {
@@ -716,8 +762,18 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
   }, [uncategorizedCount, showUncategorizedOnly]);
 
   useEffect(() => {
-    setVisibleCount(100);
+    setSelectedIds(new Set());
+    setLastSelectedId(null);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+      setScrollTop(0);
+    }
   }, [accountId]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setLastSelectedId(null);
+  }, [searchQuery, showUncategorizedOnly]);
 
   const [newTransaction, setNewTransaction] = useState<Partial<Transaction>>({
     description: '',
@@ -742,19 +798,138 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
 
   const columns = ['date', 'description', 'amount', 'category_id', 'account_id'] as const;
 
-  const filteredTransactions = transactions?.filter(t => {
-    if (showUncategorizedOnly && t.category_id) return false;
-    const descMatch = (t.description || '').toLowerCase().includes(searchQuery.toLowerCase());
-    const categoryName = categories?.find(c => c.id === t.category_id)?.name || '';
-    const categoryMatch = categoryName.toLowerCase().includes(searchQuery.toLowerCase());
-    return descMatch || categoryMatch;
-  }) || [];
+  const categoryNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    categories?.forEach(c => {
+      if (c.id !== undefined) map.set(c.id, c.name);
+    });
+    return map;
+  }, [categories]);
 
-  const visibleTransactions = filteredTransactions.slice(0, visibleCount);
+  const accountNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    accounts?.forEach(a => {
+      if (a.id !== undefined) map.set(a.id, a.name);
+    });
+    return map;
+  }, [accounts]);
 
-  const displayedBalance = (searchQuery || showUncategorizedOnly)
-    ? filteredTransactions.reduce((sum, t) => sum + t.amount, 0)
-    : accountBalance;
+  const handleSort = (key: SortKey) => {
+    setSortConfig(prev => {
+      if (prev.key === key) {
+        return { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' };
+      }
+      return { key, direction: key === 'date' || key === 'amount' ? 'desc' : 'asc' };
+    });
+  };
+
+  const filteredTransactions = useMemo(() => {
+    if (!transactions) return [];
+    const q = searchQuery.trim().toLowerCase();
+
+    const filtered = transactions.filter(t => {
+      if (showUncategorizedOnly && t.category_id) return false;
+      if (!q) return true;
+      const descMatch = (t.description || '').toLowerCase().includes(q);
+      const categoryName = t.category_id !== undefined ? (categoryNameMap.get(t.category_id) || '') : '';
+      const categoryMatch = categoryName.toLowerCase().includes(q);
+      return descMatch || categoryMatch;
+    });
+
+    const dir = sortConfig.direction === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortConfig.key === 'date') {
+        cmp = (a.date || '').localeCompare(b.date || '');
+      } else if (sortConfig.key === 'amount') {
+        cmp = a.amount - b.amount;
+      } else if (sortConfig.key === 'category') {
+        const catA = a.category_id !== undefined ? (categoryNameMap.get(a.category_id) || '') : '';
+        const catB = b.category_id !== undefined ? (categoryNameMap.get(b.category_id) || '') : '';
+        cmp = catA.localeCompare(catB);
+      } else if (sortConfig.key === 'account') {
+        const accA = accountNameMap.get(a.account_id) || '';
+        const accB = accountNameMap.get(b.account_id) || '';
+        cmp = accA.localeCompare(accB);
+      }
+      if (cmp !== 0) return cmp * dir;
+      return ((a.id || 0) - (b.id || 0)) * dir;
+    });
+
+    return filtered;
+  }, [transactions, showUncategorizedOnly, searchQuery, sortConfig, categoryNameMap, accountNameMap]);
+
+  const rowHeight = compactView ? 36 : 44;
+  const headerAndNewRowOffset = compactView ? 72 : 88;
+  const totalRows = filteredTransactions.length;
+  const overscan = 12;
+  const effectiveScrollTop = Math.max(0, scrollTop - headerAndNewRowOffset);
+  const startIndex = Math.max(0, Math.floor(effectiveScrollTop / rowHeight) - overscan);
+  const endIndex = Math.min(totalRows, startIndex + Math.ceil(viewportHeight / rowHeight) + overscan * 2);
+  const topSpacerHeight = startIndex * rowHeight;
+  const bottomSpacerHeight = Math.max(0, (totalRows - endIndex) * rowHeight);
+  const visibleTransactions = filteredTransactions.slice(startIndex, endIndex);
+
+  useEffect(() => {
+    if (!focusTransactionRequest || !transactions) return;
+    if (lastHandledFocusNonceRef.current === focusTransactionRequest.nonce) return;
+
+    const targetExists = transactions.some(t => t.id === focusTransactionRequest.transactionId);
+    if (!targetExists) return;
+
+    // Clear active filters if the target transaction would otherwise be hidden
+    const inFiltered = filteredTransactions.some(t => t.id === focusTransactionRequest.transactionId);
+    if (!inFiltered) {
+      if (searchQuery) setSearchQuery('');
+      if (showUncategorizedOnly) setShowUncategorizedOnly(false);
+      return; // Re-run effect once filters clear
+    }
+
+    lastHandledFocusNonceRef.current = focusTransactionRequest.nonce;
+    const targetIdx = filteredTransactions.findIndex(t => t.id === focusTransactionRequest.transactionId);
+    if (targetIdx !== -1 && scrollContainerRef.current) {
+      const targetTop = Math.max(0, headerAndNewRowOffset + targetIdx * rowHeight - viewportHeight / 2 + rowHeight / 2);
+      scrollContainerRef.current.scrollTop = targetTop;
+      setScrollTop(targetTop);
+    }
+
+    setHighlightedId(focusTransactionRequest.transactionId);
+    setFocusSource('mouse');
+    setActiveCell({ id: focusTransactionRequest.transactionId, col: 1 });
+
+    const timer = window.setTimeout(() => {
+      setHighlightedId(prev => (prev === focusTransactionRequest.transactionId ? null : prev));
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [focusTransactionRequest, transactions, filteredTransactions, searchQuery, showUncategorizedOnly, headerAndNewRowOffset, rowHeight, viewportHeight]);
+
+  // Keep keyboard-focused row scrolled into view in virtualized list
+  useEffect(() => {
+    if (!activeCell || activeCell.id === 'new' || !scrollContainerRef.current) return;
+    const idx = filteredTransactions.findIndex(t => t.id === activeCell.id);
+    if (idx === -1) return;
+
+    const container = scrollContainerRef.current;
+    const rowTop = headerAndNewRowOffset + idx * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    const stickyTopMargin = compactView ? 36 : 44;
+
+    if (rowTop < container.scrollTop + stickyTopMargin) {
+      const nextTop = Math.max(0, rowTop - stickyTopMargin);
+      container.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    } else if (rowBottom > container.scrollTop + container.clientHeight) {
+      const nextTop = rowBottom - container.clientHeight;
+      container.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, [activeCell, filteredTransactions, headerAndNewRowOffset, rowHeight, compactView]);
+
+  const displayedBalance = useMemo(() => {
+    return (searchQuery || showUncategorizedOnly)
+      ? filteredTransactions.reduce((sum, t) => sum + t.amount, 0)
+      : accountBalance;
+  }, [searchQuery, showUncategorizedOnly, filteredTransactions, accountBalance]);
 
   const formatCurrency = (amount: number) => {
     return formatAmount(amount, homeCurrency, numberFormat);
@@ -818,9 +993,33 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
   };
 
   const confirmBatchDelete = async () => {
-    await db.transactions.bulkDelete(Array.from(selectedIds));
+    const idsToDelete = Array.from(selectedIds);
+    const deletedSnapshot = (await db.transactions.bulkGet(idsToDelete)).filter(
+      (tx): tx is Transaction => Boolean(tx)
+    );
+    await db.transactions.bulkDelete(idsToDelete);
     setSelectedIds(new Set());
     setShowBatchDeleteConfirm(false);
+
+    if (deletedSnapshot.length > 0) {
+      showToast({
+        type: 'info',
+        message: `Deleted ${deletedSnapshot.length} transaction${deletedSnapshot.length === 1 ? '' : 's'}`,
+        action: {
+          label: 'Undo',
+          onClick: async () => {
+            await db.transactions.bulkPut(
+              deletedSnapshot.map(tx => ({ ...tx, updated_at: Date.now() }))
+            );
+            showToast({
+              type: 'success',
+              message: `Restored ${deletedSnapshot.length} transaction${deletedSnapshot.length === 1 ? '' : 's'}`,
+              durationMs: 3000
+            });
+          }
+        }
+      });
+    }
   };
 
   const handleBatchUpdateCategory = async (categoryId: number | undefined) => {
@@ -886,9 +1085,12 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
     };
 
     if (field === 'description') {
-      const catId = categorizeDescription(String(value), categoryRules);
-      if (catId) {
-        updates.category_id = catId;
+      const currentTx = transactions?.find(t => t.id === id);
+      if (!currentTx?.category_id) {
+        const catId = categorizeDescription(String(value), categoryRules);
+        if (catId) {
+          updates.category_id = catId;
+        }
       }
     }
 
@@ -899,8 +1101,8 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
     const tx = newTransactionRef.current;
     const finalAccountID = tx.account_id || accountId;
 
-    if (!tx.description || !tx.amount || !tx.date || !finalAccountID) {
-      setErrorNotification('Description, Amount, Date and Account are mandatory.');
+    if (!tx.description?.trim() || !tx.amount || !tx.date || !finalAccountID) {
+      setErrorNotification('Description, non-zero Amount, Date and Account are mandatory.');
       setTimeout(() => setErrorNotification(null), 3000);
       return;
     }
@@ -925,22 +1127,24 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
     setNewTransaction(resetTx);
   };
 
-  const applyAutoCategorization = async (description: string) => {
-    if (!description || newTransaction.category_id) return;
+  const applyAutoCategorization = (description: string) => {
+    if (!description || newTransactionRef.current.category_id) return;
     const catId = categorizeDescription(description, categoryRules);
     if (catId) {
-      setNewTransaction(prev => ({ ...prev, category_id: catId }));
+      handleNewTransactionChange({ category_id: catId });
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent, id: number | 'new', colIndex: number) => {
     const target = e.target as HTMLInputElement;
-    const isNewRowFilled = newTransaction.description.trim() !== '' || (newTransaction.amount !== 0 && newTransaction.amount !== undefined);
+    const currentNewTx = newTransactionRef.current;
+    const liveDesc = (id === 'new' && colIndex === 1 && target.tagName === 'INPUT') ? target.value : (currentNewTx.description || '');
+    const isNewRowFilled = liveDesc.trim() !== '' || (currentNewTx.amount !== 0 && currentNewTx.amount !== undefined);
     const rowIndex = id === 'new' ? -1 : filteredTransactions.findIndex(t => t.id === id);
 
     // Auto-categorization trigger when leaving description field in new row
     if (id === 'new' && colIndex === 1 && (['Tab', 'Enter', 'ArrowRight', 'ArrowDown', 'ArrowUp'].includes(e.key))) {
-      applyAutoCategorization(newTransaction.description);
+      applyAutoCategorization(liveDesc);
     }
 
     if (e.key === 'ArrowUp') {
@@ -1074,10 +1278,26 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
 
   const handleDelete = async (id: number) => {
     try {
+      const existing = await db.transactions.get(id);
       await db.transactions.delete(id);
       setDeletingId(null);
+
+      if (existing) {
+        showToast({
+          type: 'info',
+          message: 'Transaction deleted',
+          action: {
+            label: 'Undo',
+            onClick: async () => {
+              await db.transactions.put({ ...existing, updated_at: Date.now() });
+              showToast({ type: 'success', message: 'Transaction restored', durationMs: 3000 });
+            }
+          }
+        });
+      }
     } catch (err) {
       console.error('Failed to delete transaction:', err);
+      showToast({ type: 'error', message: 'Failed to delete transaction.' });
     }
   };
 
@@ -1095,7 +1315,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
           <div className="bg-white dark:bg-slate-900 p-6 rounded-xl shadow-xl max-w-md w-full border border-slate-200 dark:border-slate-800">
             <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">Delete Transactions</h3>
             <p className="text-slate-600 dark:text-slate-400 mb-6">
-              Are you sure you want to delete {selectedIds.size} selected transactions? This action cannot be undone.
+              Are you sure you want to delete {selectedIds.size} selected transactions? You can undo this immediately from the notification toast.
             </p>
             <div className="flex justify-end gap-3">
               <button
@@ -1125,7 +1345,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
         )}
         
         {selectedIds.size > 0 ? (
-          <div className="flex items-center gap-4 w-full">
+          <div className="flex flex-wrap items-center gap-3 w-full">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
               {selectedIds.size} selected
             </span>
@@ -1136,16 +1356,16 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
               <Trash2 className="w-4 h-4" />
               Delete
             </button>
-            <div className="w-64">
+            <div className="w-56 sm:w-64">
                <TypeAheadSelect 
                  options={categories?.map(c => ({ id: c.id!, name: c.name, icon: ICON_MAP[c.icon] })) || []}
                  placeholder="Batch update category..." 
                  onChange={handleBatchUpdateCategory} 
                />
             </div>
-            <div className="w-64">
+            <div className="w-56 sm:w-64">
                <TypeAheadSelect 
-                 options={accounts?.map(a => ({ id: a.id!, name: a.name })) || []}
+                 options={accounts?.filter(a => !a.is_archived).map(a => ({ id: a.id!, name: a.name })) || []}
                  placeholder="Move to account..." 
                  onChange={handleBatchMoveAccount} 
                />
@@ -1158,51 +1378,61 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
             </button>
           </div>
         ) : (
-          <>
-            <div className="flex items-center gap-6 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-4 w-full">
+            <div className="flex items-center gap-4 min-w-0">
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
                   placeholder="Search transactions..."
-                  className="pl-10 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-64 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                  className="pl-10 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-56 sm:w-64 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>
-              <div className="text-xs font-medium text-slate-400">
+              <div className="text-xs font-medium text-slate-400 whitespace-nowrap">
                 {filteredTransactions.length} transactions
               </div>
             </div>
 
-            <div className="flex items-center ml-auto">
+            <div className="flex items-center ml-auto flex-wrap gap-y-2">
+              {accountId && (window as any).__TAURI_INTERNALS__ && (
+                <div className="flex items-center justify-end pr-2">
+                  <button
+                    onClick={onSyncBankClick}
+                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 dark:text-blue-400 dark:bg-blue-900/20 dark:hover:bg-blue-900/40 rounded-lg transition-colors border border-blue-100 dark:border-blue-800/50 whitespace-nowrap"
+                    title="Sync with your Bank"
+                  >
+                    <Landmark className="w-4 h-4" />
+                    Sync Bank
+                  </button>
+                </div>
+              )}
+
               {/* Aligned with Amount column (w-32) */}
-              <div className="w-32 flex flex-col items-end px-4">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">Balance</span>
+              <div className="w-32 shrink-0 flex flex-col items-end px-4">
+                <span
+                  className={cn(
+                    "text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1",
+                    (searchQuery || showUncategorizedOnly) && "invisible select-none"
+                  )}
+                  aria-hidden={Boolean(searchQuery || showUncategorizedOnly)}
+                >
+                  Balance
+                </span>
                 <span className={cn(
-                  "text-lg font-bold leading-none",
+                  "text-lg font-bold leading-none whitespace-nowrap",
                   displayedBalance < 0 ? "text-rose-600" : displayedBalance > 0 ? "text-emerald-600" : "text-slate-900 dark:text-slate-100"
                 )}>
                   {formatCurrency(displayedBalance)}
                 </span>
               </div>
 
-              {/* Sync Button */}
-              <div className="w-40 flex items-center justify-center px-4">
-                {accountId && (
-                  <button
-                    onClick={onSyncBankClick}
-                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 dark:text-blue-400 dark:bg-blue-900/20 dark:hover:bg-blue-900/40 rounded-lg transition-colors border border-blue-100 dark:border-blue-800/50"
-                    title="Sync with your Bank"
-                  >
-                    <Landmark className="w-4 h-4" />
-                    Sync Bank
-                  </button>
-                )}
-              </div>
-
               {/* Aligned with Category column (w-56) */}
-              <div className="w-56 flex flex-col items-start px-4">
+              <div className={cn(
+                "flex flex-col items-start px-4 lg:w-56",
+                uncategorizedCount === 0 && "hidden lg:flex"
+              )}>
                 {uncategorizedCount > 0 && (
                   <div 
                     className={cn(
@@ -1211,7 +1441,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
                     )}
                     onClick={() => {
                       setShowUncategorizedOnly(!showUncategorizedOnly);
-                      if (!showUncategorizedOnly) setSearchQuery(''); // Clear search when filtering uncategorized
+                      if (!showUncategorizedOnly) setSearchQuery('');
                     }}
                     title={showUncategorizedOnly ? "Show all transactions" : "Filter uncategorized"}
                   >
@@ -1225,13 +1455,17 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
               </div>
 
               {/* Spacer for Account (w-40) and Actions (w-16) columns */}
-              <div className="w-56"></div>
+              <div className="hidden lg:block lg:w-56" />
             </div>
-          </>
+          </div>
         )}
       </div>
 
-      <div className="overflow-auto flex-1">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleContainerScroll}
+        className="overflow-auto flex-1"
+      >
         <table ref={tableRef} className="w-full text-left border-collapse min-w-[800px] table-fixed">
           <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 z-10 transition-colors duration-300">
             <tr className="text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
@@ -1243,16 +1477,68 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
                   onChange={handleSelectAll}
                 />
               </th>
-              <th className={cn("px-4 w-32", compactView ? "py-1.5" : "py-3")}>Date</th>
+              <th
+                onClick={() => handleSort('date')}
+                className={cn("px-4 w-32 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 transition-colors group", compactView ? "py-1.5" : "py-3")}
+                title="Sort by date"
+              >
+                <div className="flex items-center gap-1">
+                  <span>Date</span>
+                  {sortConfig.key === 'date' ? (
+                    sortConfig.direction === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> : <ArrowDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  )}
+                </div>
+              </th>
               <th className={cn("px-4", compactView ? "py-1.5" : "py-3")}>Description</th>
-              <th className={cn("px-4 w-32 text-right", compactView ? "py-1.5" : "py-3")}>Amount</th>
-              <th className={cn("px-4 w-56", compactView ? "py-1.5" : "py-3")}>Category</th>
-              <th className={cn("px-4 w-40", compactView ? "py-1.5" : "py-3")}>Account</th>
+              <th
+                onClick={() => handleSort('amount')}
+                className={cn("px-4 w-32 text-right cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 transition-colors group", compactView ? "py-1.5" : "py-3")}
+                title="Sort by amount"
+              >
+                <div className="flex items-center justify-end gap-1">
+                  {sortConfig.key === 'amount' ? (
+                    sortConfig.direction === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> : <ArrowDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  )}
+                  <span>Amount</span>
+                </div>
+              </th>
+              <th
+                onClick={() => handleSort('category')}
+                className={cn("px-4 w-56 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 transition-colors group", compactView ? "py-1.5" : "py-3")}
+                title="Sort by category"
+              >
+                <div className="flex items-center gap-1">
+                  <span>Category</span>
+                  {sortConfig.key === 'category' ? (
+                    sortConfig.direction === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> : <ArrowDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  )}
+                </div>
+              </th>
+              <th
+                onClick={() => handleSort('account')}
+                className={cn("px-4 w-40 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 transition-colors group", compactView ? "py-1.5" : "py-3")}
+                title="Sort by account"
+              >
+                <div className="flex items-center gap-1">
+                  <span>Account</span>
+                  {sortConfig.key === 'account' ? (
+                    sortConfig.direction === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> : <ArrowDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  )}
+                </div>
+              </th>
               <th className={cn("px-4 w-16 text-center", compactView ? "py-1.5" : "py-3")}></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            <tr className={cn("bg-blue-50/30 dark:bg-blue-900/10", activeCell?.row === -1 && "bg-blue-50/50 dark:bg-blue-900/20")}>
+            <tr className={cn("bg-blue-50/30 dark:bg-blue-900/10", compactView ? "h-9" : "h-11", activeCell?.id === 'new' && "bg-blue-50/50 dark:bg-blue-900/20")}>
               <td className="px-4"></td>
               <td 
                 className={cn(
@@ -1338,7 +1624,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
                     "text-sm font-semibold",
                     (newTransaction.amount || 0) < 0 ? "text-rose-600" : (newTransaction.amount || 0) > 0 ? "text-emerald-600" : "text-slate-400"
                   )}>
-                    {newTransaction.amount !== 0 ? formatCurrency(newTransaction.amount) : '0.00'}
+                    {newTransaction.amount !== 0 ? formatCurrency(newTransaction.amount || 0) : formatCurrency(0)}
                   </span>
                 )}
               </td>
@@ -1397,7 +1683,7 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
                   <TypeAheadSelect
                     key="new-account"
                     autoFocus
-                    options={accounts?.map(a => ({ id: a.id!, name: a.name })) || []}
+                    options={accounts?.filter(a => !a.is_archived).map(a => ({ id: a.id!, name: a.name })) || []}
                     value={newTransaction.account_id}
                     onChange={(id) => handleNewTransactionChange({ account_id: id })}
                     onKeyDown={(e) => handleKeyDown(e, 'new', 4)}
@@ -1425,11 +1711,16 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
               </td>
             </tr>
 
-            {visibleTransactions.map((t, rowIndex) => (
+            {topSpacerHeight > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={7} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {visibleTransactions.map((t, idx) => (
               <TransactionRow
                 key={t.id}
                 t={t}
-                rowIndex={rowIndex}
+                rowIndex={startIndex + idx}
                 activeCell={activeCell}
                 handleCellClick={(row, col) => {
                   if (row === -2) setActiveCell(null);
@@ -1446,24 +1737,20 @@ export function TransactionTable({ accountId, homeCurrency, numberFormat, accoun
                 formatCurrency={formatCurrency}
                 numberFormat={numberFormat}
                 isNewTransaction={newTransactionIds?.includes(t.id!)}
+                isHighlighted={highlightedId === t.id}
                 isSelected={selectedIds.has(t.id!)}
                 onSelect={handleSelect}
                 isDragging={isDragging}
                 onDragStart={() => setIsDragging(true)}
               />
             ))}
+            {bottomSpacerHeight > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={7} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
-        {visibleCount < filteredTransactions.length && (
-          <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex justify-center bg-slate-50 dark:bg-slate-900/50 rounded-b-xl">
-            <button
-              onClick={() => setVisibleCount(prev => prev + 100)}
-              className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm"
-            >
-              Load more transactions ({visibleCount} of {filteredTransactions.length})
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

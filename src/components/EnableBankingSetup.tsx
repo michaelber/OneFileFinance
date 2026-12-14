@@ -22,7 +22,17 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
   const [selectedAspsp, setSelectedAspsp] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [waitingForAuth, setWaitingForAuth] = useState(false);
+  const [pendingBankAccounts, setPendingBankAccounts] = useState<{ aspsp: ASPSP; accounts: any[] } | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const cleanupAuthRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupAuthRef.current?.();
+      cleanupAuthRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     async function loadAccount() {
@@ -103,96 +113,146 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
     }
   }, [account, aspsps, selectedAspsp]);
 
+  const linkAndSyncBankAccount = async (aspsp: ASPSP, ba: any) => {
+    try {
+      setLoading(true);
+      setError(null);
+      let importedIds: number[] = [];
+
+      if (accountId) {
+        await db.accounts.update(accountId, {
+          eb_account_id: ba.uid,
+          eb_aspsp_name: aspsp.name,
+          eb_aspsp_country: aspsp.country,
+          updated_at: Date.now()
+        });
+
+        const maxDaysAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+        const txs = await db.transactions.where('account_id').equals(accountId).sortBy('date');
+        const validTxs = txs.filter(t => typeof t.date === 'string' && t.date.match(/^\d{4}-\d{2}-\d{2}/));
+        const dateFrom = validTxs.length > 0 ? validTxs[validTxs.length - 1].date.substring(0, 10) : maxDaysAgo;
+
+        importedIds = await syncBankTransactions(accountId, ba.uid, dateFrom, sessionPassword);
+      }
+
+      if (onImportComplete) {
+        onImportComplete(accountId ? accountId : undefined, importedIds);
+      } else {
+        onBack();
+      }
+    } catch (e: any) {
+      setError(e.message || 'Failed to sync bank transactions');
+      setLoading(false);
+    }
+  };
+
+  const handleCancelAuth = () => {
+    cleanupAuthRef.current?.();
+    cleanupAuthRef.current = null;
+    setWaitingForAuth(false);
+    setLoading(false);
+  };
+
   const handleStartAuth = async () => {
     if (!selectedAspsp) return;
     try {
       setLoading(true);
       setError(null);
-      
+      setPendingBankAccounts(null);
+
       const aspsp = aspsps.find(a => a.name === selectedAspsp);
-      if (!aspsp) return;
+      if (!aspsp) {
+        setLoading(false);
+        return;
+      }
 
       const { getApplicationDetails, createSession } = await import('../services/enableBankingService');
       const appDetails = await getApplicationDetails(sessionPassword);
       const redirectUrl = appDetails.redirect_urls[0];
-      
+
       if (!redirectUrl) {
         throw new Error('No redirect URL configured in EnableBanking portal');
       }
 
       const { url } = await startAuthFlow(aspsp.name, aspsp.country, redirectUrl, sessionPassword, aspsp.maximum_consent_validity);
-      
-      if (!(window as any).__TAURI_INTERNALS__) {
-        window.open(url, '_blank', 'width=800,height=800');
-      } else {
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('open_auth_window', { url });
-      }
 
-      // Listen for the OAuth redirect code
-      const { listen } = await import('@tauri-apps/api/event');
-      const unlisten = await listen<string>('enablebanking-redirect', async (event) => {
-        unlisten();
-        const urlStr = event.payload;
+      const handleAuthResult = async (code?: string | null, errParam?: string | null) => {
+        cleanupAuthRef.current?.();
+        cleanupAuthRef.current = null;
+        setWaitingForAuth(false);
+
+        if (errParam) {
+          setError(`Authentication error: ${errParam}`);
+          setLoading(false);
+          return;
+        }
+
+        if (!code) {
+          setError('No authorization code received.');
+          setLoading(false);
+          return;
+        }
+
         try {
-          const urlObj = new URL(urlStr);
-          const code = urlObj.searchParams.get('code');
-          const errParam = urlObj.searchParams.get('error');
+          const sessionData = await createSession(code, sessionPassword);
+          const bankAccounts = sessionData.accounts || [];
 
-          if (errParam) {
-            setError(`Authentication error: ${errParam}`);
+          if (bankAccounts.length === 0) {
+            setError('No linked accounts returned by the bank. Please make sure you have linked at least one account in the EnableBanking portal (enablebanking.com) before connecting.');
             setLoading(false);
             return;
           }
-          
-          if (code) {
-            const sessionData = await createSession(code, sessionPassword);
-            
-            const bankAccounts = sessionData.accounts || [];
-            let importedIds: number[] = [];
 
-            if (bankAccounts.length === 0) {
-              setError('No linked accounts returned by the bank. Please make sure you have linked at least one account in the EnableBanking portal (enablebanking.com) before connecting.');
-              setLoading(false);
-              return;
-            }
-
-            if (accountId && bankAccounts.length > 0) {
-              const ba = bankAccounts[0];
-
-              // Link the account in DB and remember the bank for future re-authentications
-              await db.accounts.update(accountId, { 
-                eb_account_id: ba.uid,
-                eb_aspsp_name: aspsp.name,
-                eb_aspsp_country: aspsp.country,
-                updated_at: Date.now()
-              });
-
-              // Determine date range: start from latest existing tx or 180 days ago
-              const maxDaysAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-              const txs = await db.transactions.where('account_id').equals(accountId).sortBy('date');
-              const validTxs = txs.filter(t => typeof t.date === 'string' && t.date.match(/^\d{4}-\d{2}-\d{2}/));
-              const dateFrom = validTxs.length > 0 ? validTxs[validTxs.length - 1].date.substring(0, 10) : maxDaysAgo;
-
-              importedIds = await syncBankTransactions(accountId, ba.uid, dateFrom, sessionPassword);
-            }
-            
-            if (onImportComplete) {
-              onImportComplete(accountId ? accountId : undefined, importedIds);
-            } else {
-              onBack();
-            }
-          } else {
-            setError('No authorization code received.');
+          if (accountId && bankAccounts.length > 1) {
+            setPendingBankAccounts({ aspsp, accounts: bankAccounts });
             setLoading(false);
+            return;
           }
+
+          await linkAndSyncBankAccount(aspsp, bankAccounts[0]);
         } catch (e: any) {
           setError(e.message || 'Failed to exchange code for session');
           setLoading(false);
         }
-      });
-      
+      };
+
+      cleanupAuthRef.current?.();
+
+      if (!(window as any).__TAURI_INTERNALS__) {
+        const bc = new BroadcastChannel('enablebanking-auth');
+        bc.onmessage = (event) => {
+          const { code, error: errParam } = event.data || {};
+          handleAuthResult(code, errParam);
+        };
+        cleanupAuthRef.current = () => bc.close();
+        setWaitingForAuth(true);
+        window.open(url, '_blank', 'width=800,height=800');
+      } else {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const { listen } = await import('@tauri-apps/api/event');
+
+        const unlistenRedirect = await listen<string>('enablebanking-redirect', async (event) => {
+          try {
+            const urlObj = new URL(event.payload);
+            await handleAuthResult(urlObj.searchParams.get('code'), urlObj.searchParams.get('error'));
+          } catch (e: any) {
+            setError(e.message || 'Invalid redirect URL');
+            setWaitingForAuth(false);
+            setLoading(false);
+          }
+        });
+
+        cleanupAuthRef.current = () => {
+          unlistenRedirect();
+        };
+
+        setWaitingForAuth(true);
+        await invoke('open_auth_window', { url });
+      }
     } catch (err: any) {
+      cleanupAuthRef.current?.();
+      cleanupAuthRef.current = null;
+      setWaitingForAuth(false);
       setError(err.message || 'Failed to start auth flow');
       setLoading(false);
     }
@@ -230,6 +290,53 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
           <div className="flex flex-col items-center justify-center py-12">
             <Loader2 className="w-8 h-8 text-blue-500 animate-spin mb-4" />
             <p className="text-slate-500 dark:text-slate-400 font-medium">Connecting to EnableBanking...</p>
+          </div>
+        ) : waitingForAuth ? (
+          <div className="flex flex-col items-center justify-center py-12 space-y-4 text-center">
+            <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
+            <div>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Waiting for Bank Authorization</h3>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Complete the sign-in in the bank authorization window to continue.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelAuth}
+              className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-sm font-semibold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : pendingBankAccounts ? (
+          <div className="space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Select Bank Account to Link</h3>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Multiple accounts were authorized at {pendingBankAccounts.aspsp.name}. Choose which one corresponds to <strong>{account?.name || 'this account'}</strong>:
+              </p>
+            </div>
+            <div className="space-y-2">
+              {pendingBankAccounts.accounts.map((ba: any) => {
+                const iban = ba.account_id?.iban || ba.iban || '';
+                const label = ba.name || ba.product || iban || ba.uid;
+                return (
+                  <button
+                    key={ba.uid}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => linkAndSyncBankAccount(pendingBankAccounts.aspsp, ba)}
+                    className="w-full p-4 text-left bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-900/20 border border-slate-200 dark:border-slate-700 hover:border-blue-500 rounded-xl transition-all flex items-center justify-between"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">{label}</div>
+                      {iban && <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">{iban}</div>}
+                    </div>
+                    <span className="text-xs font-bold text-blue-600 dark:text-blue-400">Link &amp; Sync</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ) : error ? (
           <div className="p-6 bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-900/50 rounded-xl text-center">

@@ -19,6 +19,10 @@ function DayInput({ value, onChange, onKeyDown, onBlur, autoFocus, className }: 
 }) {
   const [inputValue, setInputValue] = useState(value.toString());
 
+  useEffect(() => {
+    setInputValue(value.toString());
+  }, [value]);
+
   const handleCommit = (val: string) => {
     const day = val === '' ? 1 : parseInt(val);
     const clampedDay = Math.max(1, Math.min(31, day));
@@ -196,7 +200,7 @@ const RecurringRow = React.memo(({
         {activeCell?.id === t.id && activeCell?.col === 4 ? (
           <TypeAheadSelect
             autoFocus
-            options={accounts.map(a => ({ 
+            options={accounts.filter(a => !a.is_archived || a.id === optimisticT.account_id).map(a => ({ 
               id: a.id!, 
               name: a.name,
               icon: <Wallet className="w-4 h-4" />
@@ -306,7 +310,7 @@ export function RecurringTransactionsTable() {
   const [focusSource, setFocusSource] = useState<'mouse' | 'keyboard' | null>(null);
   const [displayRecurring, setDisplayRecurring] = useState<RecurringTransaction[]>([]);
   const idToFocusRef = useRef<{ id: number; col: number } | null>(null);
-  const prevActiveCellRef = useRef<{ row: number; col: number } | null>(null);
+  const prevActiveCellRef = useRef<{ id: number | 'new'; col: number } | null>(null);
 
   // Auto-select text when cell becomes active via keyboard
   useEffect(() => {
@@ -355,9 +359,10 @@ export function RecurringTransactionsTable() {
 
   useEffect(() => {
     if (idToFocusRef.current && displayRecurring.length > 0) {
-      const index = displayRecurring.findIndex(r => r.id === idToFocusRef.current?.id);
-      if (index !== -1) {
-        setActiveCell({ row: index, col: idToFocusRef.current.col });
+      const target = displayRecurring.find(r => r.id === idToFocusRef.current?.id);
+      if (target) {
+        setActiveCell({ id: target.id!, col: idToFocusRef.current.col });
+        setFocusSource('keyboard');
         idToFocusRef.current = null;
       }
     }
@@ -400,8 +405,9 @@ export function RecurringTransactionsTable() {
   });
 
   useEffect(() => {
-    if (accounts.length > 0 && !newTemplate.account_id) {
-      setNewTemplate(prev => ({ ...prev, account_id: accounts[0].id }));
+    const activeAccounts = accounts.filter(a => !a.is_archived);
+    if (activeAccounts.length > 0 && !newTemplate.account_id) {
+      setNewTemplate(prev => ({ ...prev, account_id: activeAccounts[0].id }));
     }
   }, [accounts]);
 
@@ -446,17 +452,17 @@ export function RecurringTransactionsTable() {
     idToFocusRef.current = { id: id as number, col: 1 };
     setActiveCell(null);
 
+    const activeAccounts = accounts.filter(a => !a.is_archived);
     const defaultDay = new Date().getDate();
     setNewTemplate({
       description: '',
       amount: 0,
-      account_id: accounts[0]?.id || 0,
+      account_id: activeAccounts[0]?.id || 0,
       category_id: undefined,
       day_of_month: defaultDay,
       next_execution_date: calculateNextExecution(defaultDay),
       is_active: true
     });
-    setActiveCell(null);
   };
 
   const handleCellClick = (id: number | 'new', col: number) => {
@@ -585,8 +591,8 @@ export function RecurringTransactionsTable() {
         </div>
       )}
 
-      <div className="overflow-visible">
-        <table className="w-full text-left border-collapse table-fixed min-w-[1000px]">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse table-fixed min-w-[900px]">
           <thead className="bg-slate-50/50 dark:bg-slate-800/30">
             <tr className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
               <th className={cn("px-4 w-16 text-center", compactView ? "py-1.5" : "py-2")}>Active</th>
@@ -647,21 +653,15 @@ export function RecurringTransactionsTable() {
                 onClick={() => handleCellClick('new', 1)}
               >
                 {activeCell?.id === 'new' && activeCell?.col === 1 ? (
-                  <input
+                  <DayInput
                     key="new-day"
                     autoFocus
-                    type="text"
-                    inputMode="numeric"
-                    className="w-full bg-transparent border-none p-0 text-sm focus:outline-none dark:text-slate-100 text-center"
-                    value={newTemplate.day_of_month || ''}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9]/g, '');
-                      const day = val === '' ? 1 : parseInt(val);
-                      const clampedDay = Math.max(1, Math.min(31, day));
-                      setNewTemplate(prev => ({ 
-                        ...prev, 
-                        day_of_month: clampedDay,
-                        next_execution_date: calculateNextExecution(clampedDay)
+                    value={newTemplate.day_of_month || 1}
+                    onChange={(val) => {
+                      setNewTemplate(prev => ({
+                        ...prev,
+                        day_of_month: val,
+                        next_execution_date: calculateNextExecution(val)
                       }));
                     }}
                     onBlur={() => setActiveCell(null)}
@@ -728,7 +728,7 @@ export function RecurringTransactionsTable() {
                   <TypeAheadSelect
                     key="new-account"
                     autoFocus
-                    options={accounts.map(a => ({ 
+                    options={accounts.filter(a => !a.is_archived).map(a => ({ 
                       id: a.id!, 
                       name: a.name,
                       icon: <Wallet className="w-4 h-4" />

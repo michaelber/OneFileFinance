@@ -10,7 +10,7 @@ export const formatAmount = (amount: number, currency: string, numberFormat: str
       currency: currencyCode,
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
-    }).format(amount).replace('EUR', '€').replace('USD', '$');
+    }).format(amount).replace(/\$US|US\$|USD/g, '$').replace(/£GB|GBP/g, '£').replace(/EUR/g, '€');
   } else {
     // Default: $1,000.00
     return new Intl.NumberFormat('en-US', {
@@ -18,7 +18,7 @@ export const formatAmount = (amount: number, currency: string, numberFormat: str
       currency: currencyCode,
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
-    }).format(amount).replace('EUR', '€').replace('USD', '$');
+    }).format(amount).replace(/EUR/g, '€').replace(/USD/g, '$');
   }
 };
 
@@ -36,25 +36,33 @@ export const parseAmount = (value: string | number, numberFormat: string) => {
   
   const lastComma = cleaned.lastIndexOf(',');
   const lastDot = cleaned.lastIndexOf('.');
-  
+  const commaCount = (cleaned.match(/,/g) || []).length;
+  const dotCount = (cleaned.match(/\./g) || []).length;
+
   let normalized = cleaned;
   if (lastComma > lastDot) {
-    // Comma is decimal separator
-    normalized = cleaned.replace(/\./g, '').replace(',', '.');
-  } else if (lastDot > lastComma) {
-    // Dot is decimal separator
-    normalized = cleaned.replace(/,/g, '');
-  } else if (lastComma !== -1) {
-    // Only comma exists
-    if (numberFormat === 'space-comma') {
-      normalized = cleaned.replace(',', '.');
+    // Comma is rightmost
+    if (lastDot === -1 && commaCount > 1) {
+      // Multiple commas -> thousands separators (e.g. 1,000,000)
+      normalized = cleaned.replace(/,/g, '');
+    } else if (lastDot === -1 && numberFormat !== 'space-comma' && cleaned.length - lastComma === 4) {
+      // Single comma with 3 trailing digits in default US mode (e.g. 1,000)
+      normalized = cleaned.replace(/,/g, '');
     } else {
-      // Check if it looks like a thousands separator (e.g., 1,000)
-      if (cleaned.length - lastComma === 4) {
-        normalized = cleaned.replace(/,/g, '');
-      } else {
-        normalized = cleaned.replace(',', '.');
-      }
+      // Comma is decimal separator
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    }
+  } else if (lastDot > lastComma) {
+    // Dot is rightmost
+    if (lastComma === -1 && dotCount > 1) {
+      // Multiple dots -> thousands separators (e.g. 1.000.000)
+      normalized = cleaned.replace(/\./g, '');
+    } else if (lastComma === -1 && numberFormat === 'space-comma' && cleaned.length - lastDot === 4) {
+      // Single dot with 3 trailing digits in European mode (e.g. 1.000)
+      normalized = cleaned.replace(/\./g, '');
+    } else {
+      // Dot is decimal separator
+      normalized = cleaned.replace(/,/g, '');
     }
   }
   

@@ -9,17 +9,18 @@ import { EnableBankingSetup } from './components/EnableBankingSetup';
 import { LoginScreen } from './components/LoginScreen';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from './db';
-import { format } from 'date-fns';
-import { TrendingUp, TrendingDown, Wallet, PieChart, Save, Check, FolderOpen } from 'lucide-react';
-import { cn } from './lib/utils';
-import { categorizeDescription } from './lib/categorization';
+import { PieChart, Check, FolderOpen, AlertTriangle } from 'lucide-react';
 import { processRecurringTransactions } from './services/recurringService';
 import { saveDatabaseToFile, promptSaveAsDatabase, openDatabaseFromFile, openDatabaseFromPath, pickDatabaseFile, getCliArgs } from './lib/fileHandling';
-import { encryptData } from './lib/crypto';
 import { StatusBar } from './components/StatusBar';
 import { seedBlankData, seedSampleData } from './lib/seedData';
+import { resolveTopBarTheme } from './lib/utils';
+import { useToast } from './components/Toast';
+
+export const OFF_UNSAVED_KEY = 'onefilefinance_unsaved_local';
 
 export default function App() {
+  const { showToast } = useToast();
   const [authStatus, setAuthStatus] = useState<'checking' | 'unauthorized' | 'authorized'>('checking');
   const [sessionPassword, setSessionPassword] = useState<string | null>(null);
 
@@ -27,14 +28,22 @@ export default function App() {
   const [view, setView] = useState<'dashboard' | 'settings' | 'recurring' | 'import' | 'reporting' | 'banking-sync'>('dashboard');
   const [settingsTab, setSettingsTab] = useState<'accounts' | 'categories' | 'automation' | 'ui' | 'data' | 'banking'>('accounts');
   const [newTransactionIds, setNewTransactionIds] = useState<number[]>([]);
+  const [focusTransactionRequest, setFocusTransactionRequest] = useState<{ transactionId: number; nonce: number } | null>(null);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [pendingFilePath, setPendingFilePath] = useState<string | null>(null);
+  const [pendingCliConfirmPath, setPendingCliConfirmPath] = useState<string | null>(null);
+  const [showUnsavedOpenConfirm, setShowUnsavedOpenConfirm] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [addedRecurringCount, setAddedRecurringCount] = useState(0);
   const [importedCount, setImportedCount] = useState(0);
   const [draggedFile, setDraggedFile] = useState<File | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const hasProcessedRef = React.useRef(false);
+  const isDirtyRef = React.useRef(false);
+  const currentFilePathRef = React.useRef(currentFilePath);
+  const sessionPasswordRef = React.useRef(sessionPassword);
+  currentFilePathRef.current = currentFilePath;
+  sessionPasswordRef.current = sessionPassword;
 
   React.useEffect(() => {
     // Check for OAuth redirect (if this is a child window spawned for auth)
@@ -57,6 +66,37 @@ export default function App() {
       return;
     }
 
+    const finalizeLocalAuth = async () => {
+      const hashObj = await db.settings.get('appPasswordHash');
+      if (hashObj?.value) {
+        setAuthStatus('unauthorized');
+      } else {
+        setAuthStatus('authorized');
+      }
+    };
+
+    const openCliFile = async (cliPath: string) => {
+      try {
+        setCurrentFilePath(cliPath);
+        await db.settings.put({ key: 'currentFilePath', value: cliPath, updated_at: Date.now() });
+        await openDatabaseFromPath(cliPath, null);
+        try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
+        isDirtyRef.current = false;
+        setSaveStatus('saved');
+        await finalizeLocalAuth();
+        return true;
+      } catch (e: any) {
+        if (e.message === 'FILE_ENCRYPTED') {
+          setPendingFilePath(cliPath);
+          setAuthStatus('unauthorized');
+          return true;
+        }
+        console.error("Failed to open file from CLI", e);
+        showToast({ type: 'error', message: "Failed to open file: " + (e.message || 'unknown error') });
+        return false;
+      }
+    };
+
     const checkAuth = async () => {
       let activePath = null;
       let loadFromCli = false;
@@ -68,8 +108,6 @@ export default function App() {
         if (finFile) {
            activePath = finFile;
            loadFromCli = true;
-           setCurrentFilePath(activePath);
-           await db.settings.put({ key: 'currentFilePath', value: activePath, updated_at: Date.now() });
         } else {
            const pathObj = await db.settings.get('currentFilePath');
            if (pathObj?.value) {
@@ -80,32 +118,30 @@ export default function App() {
       }
 
       if (loadFromCli && activePath) {
+        let hasUnsavedLocal = false;
         try {
-          await openDatabaseFromPath(activePath, null);
-          const hashObj = await db.settings.get('appPasswordHash');
-          if (hashObj?.value) {
-            setAuthStatus('unauthorized');
-          } else {
-            setAuthStatus('authorized');
-          }
-          return;
-        } catch (e: any) {
-          if (e.message === 'FILE_ENCRYPTED') {
-            setPendingFilePath(activePath);
-            setAuthStatus('unauthorized');
+          hasUnsavedLocal = localStorage.getItem(OFF_UNSAVED_KEY) === '1';
+        } catch {}
+
+        if (hasUnsavedLocal) {
+          const [txCount, accCount] = await Promise.all([db.transactions.count(), db.accounts.count()]);
+          if (txCount > 0 || accCount > 0) {
+            const pathObj = await db.settings.get('currentFilePath');
+            if (pathObj?.value) {
+              setCurrentFilePath(pathObj.value);
+            }
+            isDirtyRef.current = true;
+            setSaveStatus('unsaved');
+            setPendingCliConfirmPath(activePath);
             return;
           }
-          console.error("Failed to open file from CLI", e);
-          alert("Failed to open file: " + e.message);
         }
+
+        const handled = await openCliFile(activePath);
+        if (handled) return;
       }
 
-      const hashObj = await db.settings.get('appPasswordHash');
-      if (hashObj?.value) {
-        setAuthStatus('unauthorized');
-      } else {
-        setAuthStatus('authorized');
-      }
+      await finalizeLocalAuth();
     };
     checkAuth();
   }, []);
@@ -114,12 +150,25 @@ export default function App() {
   React.useEffect(() => {
     if (!(window as any).__TAURI_INTERNALS__) return;
     
-    let isDirty = false;
     let unlistenDragDrop: (() => void) | undefined;
 
     const handleChange = () => {
-      isDirty = true;
+      isDirtyRef.current = true;
+      try { localStorage.setItem(OFF_UNSAVED_KEY, '1'); } catch {}
       setSaveStatus('unsaved');
+    };
+
+    const handleSettingsCreating = (primKey: string) => {
+      if (primKey === 'currentFilePath' || primKey === 'lastBackup') return;
+      handleChange();
+    };
+    const handleSettingsUpdating = (_modifications: any, primKey: string) => {
+      if (primKey === 'currentFilePath' || primKey === 'lastBackup') return;
+      handleChange();
+    };
+    const handleSettingsDeleting = (primKey: string) => {
+      if (primKey === 'currentFilePath' || primKey === 'lastBackup') return;
+      handleChange();
     };
 
     const setupDragDrop = async () => {
@@ -144,7 +193,7 @@ export default function App() {
                   setView('import');
                 } catch (err) {
                   console.error("Failed to read dropped file:", err);
-                  alert("Could not read the dropped file.");
+                  showToast({ type: 'error', message: "Could not read the dropped file." });
                 }
               }
             }
@@ -157,25 +206,23 @@ export default function App() {
     
     setupDragDrop();
 
-    // Attempt to hook Dexie changes for Auto-Save
+    const tables = ['transactions', 'accounts', 'categories', 'category_rules', 'account_types', 'recurring_transactions'];
+    tables.forEach(tableName => {
+      try {
+        db.table(tableName).hook('creating', handleChange);
+        db.table(tableName).hook('updating', handleChange);
+        db.table(tableName).hook('deleting', handleChange);
+      } catch {}
+    });
     try {
-      (db as any).on('changes', handleChange);
-    } catch(e) {
-      // Fallback if db.on('changes') needs an addon that's misconfigured
-      const tables = ['transactions', 'accounts', 'categories', 'category_rules', 'account_types', 'recurring_transactions'];
-      tables.forEach(tableName => {
-        try {
-          db.table(tableName).hook('creating', handleChange);
-          db.table(tableName).hook('updating', handleChange);
-          db.table(tableName).hook('deleting', handleChange);
-        } catch(err) {}
-      });
-    }
+      db.settings.hook('creating', handleSettingsCreating);
+      db.settings.hook('updating', handleSettingsUpdating);
+      db.settings.hook('deleting', handleSettingsDeleting);
+    } catch {}
     
     const handleKeyDown = async (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
-        isDirty = false; // Prevent auto-save from double saving immediately
         handleSave(false);
       }
     };
@@ -184,8 +231,7 @@ export default function App() {
 
     // Auto-save interval (check every 1 minute)
     const interval = setInterval(() => {
-      if (isDirty && currentFilePath) {
-        isDirty = false;
+      if (isDirtyRef.current && currentFilePathRef.current) {
         handleSave(true);
       }
     }, 60000);
@@ -194,66 +240,78 @@ export default function App() {
       if (unlistenDragDrop) unlistenDragDrop();
       window.removeEventListener('keydown', handleKeyDown);
       clearInterval(interval);
+      tables.forEach(tableName => {
+        try {
+          db.table(tableName).hook('creating').unsubscribe(handleChange);
+          db.table(tableName).hook('updating').unsubscribe(handleChange);
+          db.table(tableName).hook('deleting').unsubscribe(handleChange);
+        } catch {}
+      });
       try {
-        db.on('changes').unsubscribe(handleChange);
-      } catch(e) {
-        const tables = ['transactions', 'accounts', 'categories', 'category_rules', 'account_types', 'recurring_transactions'];
-        tables.forEach(tableName => {
-          try {
-            db.table(tableName).hook('creating').unsubscribe(handleChange);
-            db.table(tableName).hook('updating').unsubscribe(handleChange);
-            db.table(tableName).hook('deleting').unsubscribe(handleChange);
-          } catch(err) {}
-        });
-      }
+        db.settings.hook('creating').unsubscribe(handleSettingsCreating);
+        db.settings.hook('updating').unsubscribe(handleSettingsUpdating);
+        db.settings.hook('deleting').unsubscribe(handleSettingsDeleting);
+      } catch {}
     };
-  }, [currentFilePath, sessionPassword]);
+  }, []);
 
-  const handleSave = async (isAutoSave = false) => {
-    if (!(window as any).__TAURI_INTERNALS__) return;
+  const handleSave = async (isAutoSave = false): Promise<boolean> => {
+    if (!(window as any).__TAURI_INTERNALS__) return false;
     setSaveStatus('saving');
     try {
-      const path = await saveDatabaseToFile(currentFilePath, sessionPassword);
+      const path = await saveDatabaseToFile(currentFilePathRef.current, sessionPasswordRef.current);
       if (path) {
+        isDirtyRef.current = false;
+        try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
         setCurrentFilePath(path);
         setSaveStatus('saved');
         await db.settings.put({ key: 'currentFilePath', value: path, updated_at: Date.now() });
         await db.settings.put({ key: 'lastBackup', value: Date.now(), updated_at: Date.now() });
+        return true;
       } else {
-        setSaveStatus('unsaved');
+        setSaveStatus(isDirtyRef.current ? 'unsaved' : 'saved');
+        return false;
       }
     } catch(err: any) {
       console.error("Save failed", err);
       if (!isAutoSave) {
-        alert("Could not save the file: " + (err.message || 'unknown error'));
+        showToast({ type: 'error', message: "Could not save the file: " + (err.message || 'unknown error') });
       }
       setSaveStatus('unsaved');
+      return false;
     }
   };
 
-  const handleSaveAs = async () => {
+  const handleSaveAs = async (): Promise<boolean> => {
     setSaveStatus('saving');
     try {
-      const path = await promptSaveAsDatabase(sessionPassword);
+      const path = await promptSaveAsDatabase(sessionPasswordRef.current);
       if (path) {
+        isDirtyRef.current = false;
+        try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
         setCurrentFilePath(path);
         setSaveStatus('saved');
         await db.settings.put({ key: 'currentFilePath', value: path, updated_at: Date.now() });
         await db.settings.put({ key: 'lastBackup', value: Date.now(), updated_at: Date.now() });
+        return true;
       } else {
-        setSaveStatus('unsaved');
+        setSaveStatus(isDirtyRef.current ? 'unsaved' : 'saved');
+        return false;
       }
     } catch(err: any) {
       console.error("Save failed", err);
-      alert("Could not save the file: " + (err.message || 'unknown error'));
+      showToast({ type: 'error', message: "Could not save the file: " + (err.message || 'unknown error') });
       setSaveStatus('unsaved');
+      return false;
     }
   };
 
-  const handleOpen = async () => {
+  const executeOpen = async () => {
     try {
       const path = await openDatabaseFromFile(sessionPassword);
       if (path) {
+        isDirtyRef.current = false;
+        try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
         setCurrentFilePath(path);
         await db.settings.put({ key: 'currentFilePath', value: path, updated_at: Date.now() });
         setSaveStatus('saved');
@@ -285,13 +343,23 @@ export default function App() {
           setPendingFilePath(err.path);
           setAuthStatus('unauthorized');
       } else {
-          alert("Failed to open the file due to an error.");
+          showToast({ type: 'error', message: "Failed to open the file due to an error." });
       }
     }
   };
 
+  const handleOpen = async () => {
+    if (isDirtyRef.current || saveStatus === 'unsaved') {
+      setShowUnsavedOpenConfirm(true);
+      return;
+    }
+    await executeOpen();
+  };
+
   const handleClearData = async () => {
     try {
+      try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
+      isDirtyRef.current = false;
       await Promise.all([
         db.transactions.clear(),
         db.accounts.clear(),
@@ -304,7 +372,7 @@ export default function App() {
       window.location.reload();
     } catch(err: any) {
       console.error("Clear data failed", err);
-      alert("Could not clear data: " + (err.message || 'unknown error'));
+      showToast({ type: 'error', message: "Could not clear data: " + (err.message || 'unknown error') });
     }
   };
 
@@ -324,33 +392,18 @@ export default function App() {
   React.useEffect(() => {
     if (settings) {
       const accentColor = settings.find(s => s.key === 'accentColor')?.value || '#2563eb';
-      const topBarColor = settings.find(s => s.key === 'topBarColor')?.value || '#f8fafc';
-      const darkMode = settings.find(s => s.key === 'darkMode')?.value || false;
+      const rawTopBarColor = settings.find(s => s.key === 'topBarColor')?.value;
+      const darkMode = Boolean(settings.find(s => s.key === 'darkMode')?.value);
+      const { topBarColor, textColor } = resolveTopBarTheme(rawTopBarColor, darkMode);
 
-      // Ensure appropriate text contrast for the statusbar
-      const hexToRgb = (hex: string) => {
-        const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-        return result ? {
-          r: parseInt(result[1], 16),
-          g: parseInt(result[2], 16),
-          b: parseInt(result[3], 16)
-        } : { r: 255, g: 255, b: 255 };
-      };
-      const { r, g, b } = hexToRgb(topBarColor);
-      const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      const textColor = luminance > 0.5 ? '#1e293b' : '#f8fafc';
-      
       document.documentElement.style.setProperty('--accent-color', accentColor);
       document.documentElement.style.setProperty('--top-bar-text-color', textColor);
-      
+      document.documentElement.style.setProperty('--top-bar-color', topBarColor);
+
       if (darkMode) {
         document.documentElement.classList.add('dark');
-        // In dark mode, we might want to override the top bar color if it's too light
-        // or just let the user set it. The requirement says "darker colors in dark mode"
-        document.documentElement.style.setProperty('--top-bar-color', topBarColor);
       } else {
         document.documentElement.classList.remove('dark');
-        document.documentElement.style.setProperty('--top-bar-color', topBarColor);
       }
     }
   }, [settings]);
@@ -392,6 +445,69 @@ export default function App() {
     checkOnboarding();
   }, [authStatus]);
 
+  if (pendingCliConfirmPath) {
+    const cliFileName = pendingCliConfirmPath.split(/[\\/]/).pop() || pendingCliConfirmPath;
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 rounded-xl shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Unsaved Local Changes</h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                You have unsaved local edits in IndexedDB. Opening <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{cliFileName}</span> will overwrite your unsaved local data.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setPendingCliConfirmPath(null);
+                const hashObj = await db.settings.get('appPasswordHash');
+                setAuthStatus(hashObj?.value ? 'unauthorized' : 'authorized');
+              }}
+              className="px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            >
+              Keep Local Data
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const targetPath = pendingCliConfirmPath;
+                setPendingCliConfirmPath(null);
+                try {
+                  setCurrentFilePath(targetPath);
+                  await db.settings.put({ key: 'currentFilePath', value: targetPath, updated_at: Date.now() });
+                  await openDatabaseFromPath(targetPath, null);
+                  try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
+                  isDirtyRef.current = false;
+                  setSaveStatus('saved');
+                  const hashObj = await db.settings.get('appPasswordHash');
+                  setAuthStatus(hashObj?.value ? 'unauthorized' : 'authorized');
+                } catch (e: any) {
+                  if (e.message === 'FILE_ENCRYPTED') {
+                    setPendingFilePath(targetPath);
+                    setAuthStatus('unauthorized');
+                  } else {
+                    showToast({ type: 'error', message: "Failed to open file: " + (e.message || 'unknown error') });
+                    const hashObj = await db.settings.get('appPasswordHash');
+                    setAuthStatus(hashObj?.value ? 'unauthorized' : 'authorized');
+                  }
+                }
+              }}
+              className="px-4 py-2 text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors"
+            >
+              Overwrite & Open File
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (authStatus === 'checking') return null;
 
   if (authStatus === 'unauthorized') {
@@ -402,10 +518,13 @@ export default function App() {
       }} 
       currentFilePath={currentFilePath}
       pendingFilePath={pendingFilePath}
+      onResetLocalData={handleClearData}
       onUnlockPending={async (pwd) => {
          if (!pendingFilePath) return;
          try {
              const path = await openDatabaseFromPath(pendingFilePath, pwd);
+             isDirtyRef.current = false;
+             try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
              setCurrentFilePath(path);
              await db.settings.put({ key: 'currentFilePath', value: path, updated_at: Date.now() });
              setSaveStatus('saved');
@@ -441,6 +560,8 @@ export default function App() {
           
           const openedPath = await openDatabaseFromPath(path, password);
           if (openedPath) {
+            isDirtyRef.current = false;
+            try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
             setCurrentFilePath(openedPath);
             await db.settings.put({ key: 'currentFilePath', value: openedPath, updated_at: Date.now() });
             setSaveStatus('saved');
@@ -475,7 +596,7 @@ export default function App() {
               setPendingFilePath(err.path);
               setAuthStatus('unauthorized');
           } else {
-              alert("Failed to open the file due to an error.");
+              showToast({ type: 'error', message: "Failed to open the file due to an error." });
           }
         }
       }}
@@ -541,6 +662,8 @@ export default function App() {
                       try {
                         const path = await openDatabaseFromFile(sessionPassword);
                         if (path) {
+                          isDirtyRef.current = false;
+                          try { localStorage.removeItem(OFF_UNSAVED_KEY); } catch {}
                           setCurrentFilePath(path);
                           await db.settings.put({ key: 'currentFilePath', value: path, updated_at: Date.now() });
                           setSaveStatus('saved');
@@ -559,7 +682,7 @@ export default function App() {
                               setShowOnboarding(false); // They will go to Login Screen and returning sets auth
                           } else {
                               console.error(e);
-                              alert("Error opening file: " + e.message);
+                              showToast({ type: 'error', message: "Error opening file: " + (e.message || 'unknown error') });
                           }
                       }
                     }}
@@ -582,117 +705,24 @@ export default function App() {
               numberFormat={numberFormat}
               accountBalance={accountBalance}
               newTransactionIds={newTransactionIds}
+              focusTransactionRequest={focusTransactionRequest}
               onSyncBankClick={async () => {
                 if (selectedAccountId) {
                   const account = await db.accounts.get(selectedAccountId);
                   if (account && account.eb_account_id) {
                     setIsSyncing(true);
                     try {
-                      // Attempt headless sync
-                      const { getTransactions } = await import('./services/enableBankingService');
-                      
-                      // Fetch from 90 days ago by default, or find the latest transaction date
+                      const { syncBankTransactions } = await import('./services/enableBankingService');
                       const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
                       const txs = await db.transactions.where('account_id').equals(selectedAccountId).sortBy('date');
                       const validTxs = txs.filter(t => typeof t.date === 'string' && t.date.match(/^\d{4}-\d{2}-\d{2}/));
                       const dateFrom = validTxs.length > 0 ? validTxs[validTxs.length - 1].date.substring(0, 10) : ninetyDaysAgo;
-                      
-                      let allTransactions: any[] = [];
-                      let continuationKey: string | undefined = undefined;
-                      
-                      do {
-                          const txData = await getTransactions(account.eb_account_id, dateFrom, continuationKey, sessionPassword);
-                          if (txData.transactions) {
-                              allTransactions.push(...txData.transactions);
-                          }
-                          continuationKey = txData.continuation_key;
-                      } while (continuationKey);
-                      
-                      const categoryRules = await db.category_rules.orderBy('priority').toArray();
-                      const categorize = (payee: string) => categorizeDescription(payee, categoryRules);
-                      
-                      const existingTransactions = await db.transactions.where('account_id').equals(selectedAccountId).toArray();
-                      const { differenceInDays, parseISO } = await import('date-fns');
 
-                      let syncedCount = 0;
-                      let importedIds: number[] = [];
-                      const validTxsToInsert: any[] = [];
-                      
-                      for (const t of allTransactions) {
-                        const rawAmount = parseFloat(t.transaction_amount.amount);
-                        const amount = t.credit_debit_indicator === 'CRDT' ? Math.abs(rawAmount) : -Math.abs(rawAmount);
-                        const date = t.booking_date || t.value_date || new Date().toISOString().split('T')[0];
-                        
-                        // For outgoing (negative), the counterpart is the creditor. For incoming (positive), it's the debtor.
-                        const counterpartObj = amount < 0 ? t.creditor : t.debtor;
-                        let counterpart = counterpartObj?.name || '';
-                        if (!counterpart) {
-                          counterpart = t.creditor?.name || t.debtor?.name || '';
-                        }
-                        
-                        // EnableBanking API uses remittance_information (often an array or string)
-                        let remittance = '';
-                        if (Array.isArray(t.remittance_information)) {
-                            remittance = t.remittance_information.join(' ');
-                        } else if (typeof t.remittance_information === 'string') {
-                            remittance = t.remittance_information;
-                        }
-                        
-                        const description = [counterpart, remittance].filter(Boolean).join(' - ') || 'Unknown';
-                        
-                        const extId = t.transaction_id || t.entry_reference;
-                        
-                        let isDuplicate = false;
-                        if (extId) {
-                          isDuplicate = existingTransactions.some(tx => tx.external_id === extId && tx.amount === amount);
-                        }
-                        
-                        if (!isDuplicate) {
-                          isDuplicate = existingTransactions.some(tx => {
-                            if (tx.amount !== amount) return false;
-                            
-                            const dbDesc = tx.description || '';
-                            if (dbDesc.trim().toLowerCase() !== description.trim().toLowerCase()) return false;
-                            
-                            try {
-                              const daysDiff = Math.abs(differenceInDays(parseISO(tx.date), parseISO(date)));
-                              return daysDiff <= 3;
-                            } catch (e) {
-                              return false;
-                            }
-                          });
-                        }
-
-                        // Also check against other transactions already queued in this batch
-                        if (!isDuplicate && extId) {
-                          isDuplicate = validTxsToInsert.some(tx => tx.external_id === extId && tx.amount === amount);
-                        }
-
-                        if (!isDuplicate) {
-                          validTxsToInsert.push({
-                            account_id: selectedAccountId,
-                            date: date,
-                            description: description,
-                            category_id: categorize(description),
-                            amount: amount,
-                            updated_at: Date.now(),
-                            external_id: extId
-                          });
-                        }
-                      }
-                      
-                      await db.transaction('rw', db.transactions, async () => {
-                          for (const tx of validTxsToInsert) {
-                              const id = await db.transactions.add(tx);
-                              importedIds.push(id as number);
-                          }
-                      });
-                      syncedCount = importedIds.length;
-                      
+                      const importedIds = await syncBankTransactions(selectedAccountId, account.eb_account_id, dateFrom, sessionPassword);
                       setNewTransactionIds(importedIds);
-                      setImportedCount(syncedCount);
+                      setImportedCount(importedIds.length);
                       setIsSyncing(false);
-                      return; // Success, don't show the view
+                      return;
                     } catch (err) {
                       console.error("Headless sync failed", err);
                       setIsSyncing(false);
@@ -742,6 +772,7 @@ export default function App() {
               <SettingsView 
                 currentFilePath={currentFilePath}
                 sessionPassword={sessionPassword}
+                onSessionPasswordChange={(pwd) => setSessionPassword(pwd)}
                 onOpen={handleOpen}
                 onSave={handleSave}
                 onSaveAs={handleSaveAs}
@@ -772,7 +803,14 @@ export default function App() {
 
         {view === 'reporting' && (
           <div className="flex-1 overflow-y-auto">
-            <ReportingView />
+            <ReportingView
+              onTransactionClick={(tx) => {
+                if (!tx.id) return;
+                setSelectedAccountId(tx.account_id || undefined);
+                setFocusTransactionRequest({ transactionId: tx.id, nonce: Date.now() });
+                setView('dashboard');
+              }}
+            />
           </div>
         )}
         {view === 'banking-sync' && (
@@ -791,6 +829,56 @@ export default function App() {
               setView('dashboard');
             }}
           />
+        )}
+
+        {showUnsavedOpenConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 rounded-xl shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Unsaved Local Changes</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                    You have unsaved changes in your local database. Opening a <span className="font-mono">.fin</span> file will overwrite your current data.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUnsavedOpenConfirm(false)}
+                  className="px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowUnsavedOpenConfirm(false);
+                    await executeOpen();
+                  }}
+                  className="px-4 py-2 text-sm font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 dark:text-rose-400 dark:bg-rose-900/20 dark:hover:bg-rose-900/40 rounded-lg transition-colors"
+                >
+                  Discard & Open
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowUnsavedOpenConfirm(false);
+                    const saved = currentFilePathRef.current ? await handleSave(false) : await handleSaveAs();
+                    if (saved) {
+                      await executeOpen();
+                    }
+                  }}
+                  className="px-4 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                >
+                  Save & Open
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {isSyncing && (

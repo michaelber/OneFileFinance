@@ -16,6 +16,7 @@
     --text-main: #0f172a;
     --text-muted: #64748b;
     --border-main: #e2e8f0;
+    --top-bar-color: #f8fafc;
   }
 
   .dark {
@@ -24,6 +25,7 @@
     --text-main: #f8fafc;
     --text-muted: #94a3b8;
     --border-main: #1e293b;
+    --top-bar-color: #0f172a;
   }
 
   body {

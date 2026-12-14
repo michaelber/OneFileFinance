@@ -1,18 +1,16 @@
 import type { CategoryRule } from '../db';
 
 /**
- * Categorizes a description using an array of category rules.
- * 
- * Matching logic:
- * 1. Matches rules whose non-empty `search_value` is contained in `description` (case-insensitive).
- * 2. Specificity wins: longer `search_value` takes precedence.
- * 3. Priority tie-breaker: lower priority number wins if lengths are equal.
+ * Evaluates a description against an array of category rules and returns
+ * the winning rule alongside all matching rules ordered by precedence:
+ * 1. Longer `search_value` wins (specificity).
+ * 2. Lower `priority` number wins tie-breaks when lengths are equal.
  */
-export function categorizeDescription(
+export function evaluateCategorization(
   description: string | undefined | null,
   rules: CategoryRule[]
-): number | undefined {
-  if (!description) return undefined;
+): { winner: CategoryRule | null; matches: CategoryRule[] } {
+  if (!description) return { winner: null, matches: [] };
   const lowerDesc = description.toLowerCase();
 
   const matches = rules.filter(rule => {
@@ -21,7 +19,7 @@ export function categorizeDescription(
     return lowerDesc.includes(raw.toLowerCase());
   });
 
-  if (matches.length === 0) return undefined;
+  if (matches.length === 0) return { winner: null, matches: [] };
 
   matches.sort((a, b) => {
     const lenDiff = b.search_value.length - a.search_value.length;
@@ -29,5 +27,15 @@ export function categorizeDescription(
     return (a.priority ?? 0) - (b.priority ?? 0);
   });
 
-  return matches[0].category_id;
+  return { winner: matches[0], matches };
+}
+
+/**
+ * Categorizes a description using an array of category rules.
+ */
+export function categorizeDescription(
+  description: string | undefined | null,
+  rules: CategoryRule[]
+): number | undefined {
+  return evaluateCategorization(description, rules).winner?.category_id;
 }

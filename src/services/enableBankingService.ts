@@ -213,7 +213,8 @@ export async function analyzeBankTransactions(
   const results: AnalyzedTransaction[] = [];
 
   for (const t of rawTransactions) {
-    const rawAmount = parseFloat(t.transaction_amount?.amount ?? '0');
+    const parsedRaw = parseFloat(t.transaction_amount?.amount ?? '0');
+    const rawAmount = isNaN(parsedRaw) ? 0 : parsedRaw;
     const amount = t.credit_debit_indicator === 'CRDT' ? Math.abs(rawAmount) : -Math.abs(rawAmount);
     const date = t.booking_date || t.value_date || new Date().toISOString().split('T')[0];
 

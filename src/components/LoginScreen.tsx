@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { db } from '../db';
 import { hashPassword } from '../lib/crypto';
-import { Lock, AlertCircle, File, FolderOpen } from 'lucide-react';
+import { Lock, AlertCircle, File, FolderOpen, Trash2 } from 'lucide-react';
 
 interface LoginScreenProps {
   onLogin: (password: string) => void;
@@ -9,12 +9,15 @@ interface LoginScreenProps {
   pendingFilePath?: string | null;
   onOpenFile?: (password: string, onStartLoading?: () => void) => Promise<void>;
   onUnlockPending?: (password: string) => Promise<void>;
+  onResetLocalData?: () => Promise<void> | void;
 }
 
-export function LoginScreen({ onLogin, currentFilePath, pendingFilePath, onOpenFile, onUnlockPending }: LoginScreenProps) {
+export function LoginScreen({ onLogin, currentFilePath, pendingFilePath, onOpenFile, onUnlockPending, onResetLocalData }: LoginScreenProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +61,7 @@ export function LoginScreen({ onLogin, currentFilePath, pendingFilePath, onOpenF
       <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-100 dark:border-slate-800 p-8 transform transition-all">
         <div className="flex flex-col items-center mb-8">
           <img 
-            src="/favicon.svg" 
+            src="favicon.svg" 
             alt="OneFileFinance Logo" 
             className="w-16 h-16 mb-4 drop-shadow-sm"
             referrerPolicy="no-referrer"
@@ -140,6 +143,52 @@ export function LoginScreen({ onLogin, currentFilePath, pendingFilePath, onOpenF
               <FolderOpen className="w-4 h-4" />
               Open existing file...
             </button>
+          </div>
+        )}
+
+        {!pendingFilePath && onResetLocalData && (
+          <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800">
+            {!confirmingReset ? (
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(true)}
+                className="w-full text-xs font-medium text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors text-center"
+              >
+                Forgot password? Reset / Clear Local Data
+              </button>
+            ) : (
+              <div className="p-3.5 bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-900/50 rounded-xl space-y-3 animate-fade-in">
+                <p className="text-xs text-rose-800 dark:text-rose-300 font-medium leading-relaxed">
+                  This will permanently clear all local IndexedDB data (accounts, transactions, and password) so you can start fresh. Existing <span className="font-mono">.fin</span> files on disk will not be deleted.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={resetting}
+                    onClick={async () => {
+                      setResetting(true);
+                      try {
+                        await onResetLocalData();
+                      } finally {
+                        setResetting(false);
+                      }
+                    }}
+                    className="flex-1 py-2 px-3 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {resetting ? 'Clearing...' : 'Clear Local Data'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetting}
+                    onClick={() => setConfirmingReset(false)}
+                    className="py-2 px-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

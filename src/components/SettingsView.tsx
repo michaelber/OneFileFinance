@@ -13,12 +13,13 @@ import {
   DollarSign, ArrowUpRight, ArrowDownLeft, AlertCircle, Lock, Settings
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { cn } from '../lib/utils';
+import { cn, DEFAULT_DARK_TOP_BAR_COLOR, DEFAULT_LIGHT_TOP_BAR_COLOR, getColorLuminance, resolveTopBarTheme } from '../lib/utils';
 import { hashPassword, generateSaltHex, encryptData, decryptData } from '../lib/crypto';
 import { generateExportData, processImportData } from '../lib/backup';
 import { saveDatabaseToFile } from '../lib/fileHandling';
-import { categorizeDescription } from '../lib/categorization';
 import { EnableBankingDebugPanel } from './EnableBankingDebugPanel';
+import { AutomationSettings } from './settings/AutomationSettings';
+import { useToast } from './Toast';
 
 function DeleteButton({ onDelete }: { onDelete: () => void }) {
   const [isConfirming, setIsConfirming] = useState(false);
@@ -64,8 +65,7 @@ import {
   useSensors,
   DragEndEvent,
   DragStartEvent,
-  DragOverlay,
-  useDroppable
+  DragOverlay
 } from '@dnd-kit/core';
 import {
   arrayMove,
@@ -146,15 +146,18 @@ function CustomSelect<T extends string | number>({
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         onKeyDown={(e) => {
-          if (!isOpen && onKeyDown) onKeyDown(e);
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault?.();
             setIsOpen(!isOpen);
+            return;
           }
           if (e.key === 'Escape' && isOpen) {
             e.preventDefault?.();
+            e.stopPropagation?.();
             setIsOpen(false);
+            return;
           }
+          if (!isOpen && onKeyDown) onKeyDown(e);
         }}
         className={cn(
           "w-full flex items-center justify-between gap-2 bg-white dark:bg-slate-800 text-sm focus:outline-none dark:text-slate-100",
@@ -326,8 +329,19 @@ function AccountTypeTable() {
   const handleUpdate = async (id: number, field: keyof AccountType, value: any) => {
     setError(null);
     if (field === 'name') {
-      const existing = await db.account_types.where('name').equals(value.trim()).first();
-      if (existing && existing.id !== id) return; // Prevent duplicate names on edit
+      const trimmed = String(value).trim();
+      if (!trimmed) {
+        setError('Account type name cannot be empty.');
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      const existing = await db.account_types.where('name').equals(trimmed).first();
+      if (existing && existing.id !== id) {
+        setError(`Account type "${trimmed}" already exists.`);
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      value = trimmed;
     }
     await db.account_types.update(id, { [field]: value, updated_at: Date.now() });
   };
@@ -631,8 +645,28 @@ function AccountTable() {
   const handleUpdate = async (id: number, field: keyof Account, value: any) => {
     setError(null);
     if (field === 'name') {
-      const existing = await db.accounts.where('name').equals(value.trim()).first();
-      if (existing && existing.id !== id) return;
+      const trimmed = String(value).trim();
+      if (!trimmed) {
+        setError('Account name cannot be empty.');
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      const existing = await db.accounts.where('name').equals(trimmed).first();
+      if (existing && existing.id !== id) {
+        setError(`Account "${trimmed}" already exists.`);
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      value = trimmed;
+    }
+    if (field === 'is_archived' && value === true) {
+      const accountTxs = await db.transactions.where('account_id').equals(id).toArray();
+      const balance = accountTxs.reduce((sum, t) => sum + t.amount, 0);
+      if (Math.round(balance * 100) !== 0) {
+        setError('Cannot archive: This account has a non-zero balance.');
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
     }
     await db.accounts.update(id, { [field]: value, updated_at: Date.now() });
   };
@@ -642,6 +676,12 @@ function AccountTable() {
     const transactionCount = await db.transactions.where('account_id').equals(id).count();
     if (transactionCount > 0) {
       setError('Cannot delete: This account has transactions.');
+      setTimeout(() => setError(null), 3000);
+      return;
+    }
+    const recurringCount = await db.recurring_transactions.where('account_id').equals(id).count();
+    if (recurringCount > 0) {
+      setError('Cannot delete: This account is used by recurring transactions.');
       setTimeout(() => setError(null), 3000);
       return;
     }
@@ -1018,8 +1058,19 @@ function CategoryTable() {
   const handleUpdate = async (id: number, field: keyof Category, value: any) => {
     setError(null);
     if (field === 'name') {
-      const existing = await db.categories.where('name').equals(value.trim()).first();
-      if (existing && existing.id !== id) return;
+      const trimmed = String(value).trim();
+      if (!trimmed) {
+        setError('Category name cannot be empty.');
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      const existing = await db.categories.where('name').equals(trimmed).first();
+      if (existing && existing.id !== id) {
+        setError(`Category "${trimmed}" already exists.`);
+        setTimeout(() => setError(null), 3000);
+        return;
+      }
+      value = trimmed;
     }
     await db.categories.update(id, { [field]: value, updated_at: Date.now() });
   };
@@ -1049,6 +1100,12 @@ function CategoryTable() {
     const ruleCount = await db.category_rules.where('category_id').equals(id).count();
     if (ruleCount > 0) {
       setError('Cannot delete: This category is used in automation rules.');
+      setTimeout(() => setError(null), 3000);
+      return;
+    }
+    const recurringCount = await db.recurring_transactions.where('category_id').equals(id).count();
+    if (recurringCount > 0) {
+      setError('Cannot delete: This category is used by recurring transactions.');
       setTimeout(() => setError(null), 3000);
       return;
     }
@@ -1259,733 +1316,10 @@ function CategoryTable() {
   );
 }
 
-function CategoryRuleTable() {
-  const rules = useLiveQuery(() => db.category_rules.toArray()) || [];
-  const categories = useLiveQuery(() => db.categories.toArray().then(cats => cats.sort((a, b) => a.name.localeCompare(b.name)))) || [];
-  const settings = useLiveQuery(() => db.settings.toArray());
-  const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
-  const [activeCell, setActiveCell] = useState<{ id: number; col: number } | null>(null);
-  const [selectionTrigger, setSelectionTrigger] = useState<'mouse' | 'keyboard' | null>(null);
-  const idToFocusRef = useRef<number | null>(null);
-  const newRecordIdRef = useRef<number | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [applySuccess, setApplySuccess] = useState<string | null>(null);
-  const prevActiveCellRef = useRef<{ id: number; col: number } | null>(null);
-  const prevActiveRowIdRef = useRef<number | null>(null);
-  const [expandedCategories, setExpandedCategories] = useState<Set<number>>(new Set());
-  const [activeDragId, setActiveDragId] = useState<number | null>(null);
-  
-  const [isBulkAddOpen, setIsBulkAddOpen] = useState(false);
-  const [bulkAddText, setBulkAddText] = useState('');
-  const [bulkAddCategory, setBulkAddCategory] = useState<number | ''>('');
-
-  const toggleCategory = (catId: number) => {
-    setExpandedCategories(prev => {
-      const next = new Set(prev);
-      if (next.has(catId)) {
-        next.delete(catId);
-      } else {
-        next.add(catId);
-      }
-      return next;
-    });
-  };
-
-  // Enforce mandatory fields when leaving a row
-  useEffect(() => {
-    const currentId = activeCell?.id || null;
-    const prevId = prevActiveRowIdRef.current;
-
-    if (prevId !== null && prevId !== currentId) {
-      db.category_rules.get(prevId).then(rule => {
-        if (rule && (!rule.search_value.trim() || rule.category_id === 0)) {
-          // Just mark it as invalid visually, don't delete
-        }
-      });
-    }
-    prevActiveRowIdRef.current = currentId;
-  }, [activeCell?.id]);
-
-  // Auto-select text when cell becomes active via keyboard
-  useEffect(() => {
-    if (activeCell && selectionTrigger === 'keyboard') {
-      const isSameCell = prevActiveCellRef.current?.id === activeCell.id && 
-                         prevActiveCellRef.current?.col === activeCell.col;
-      
-      if (isSameCell) return;
-      
-      prevActiveCellRef.current = activeCell;
-
-      // Small delay to ensure the input is rendered and focused
-      const timer = setTimeout(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.select();
-        } else {
-          const activeElement = document.activeElement as HTMLInputElement;
-          if (activeElement && (activeElement.tagName === 'INPUT' || activeElement.tagName === 'SELECT')) {
-            if (activeElement.tagName === 'INPUT') {
-              activeElement.select();
-            }
-          }
-        }
-      }, 50);
-      return () => clearTimeout(timer);
-    } else if (activeCell && selectionTrigger === 'mouse') {
-      prevActiveCellRef.current = activeCell;
-    } else if (!activeCell) {
-      prevActiveCellRef.current = null;
-    }
-  }, [activeCell, selectionTrigger]);
-
-  const sortedRules = useMemo(() => {
-    return [...rules].sort((a, b) => (a.priority || 0) - (b.priority || 0));
-  }, [rules]);
-
-  const groupedRules = useMemo(() => {
-    const groups: { [key: number]: CategoryRule[] } = {};
-    sortedRules.forEach(rule => {
-      if (!groups[rule.category_id]) groups[rule.category_id] = [];
-      groups[rule.category_id].push(rule);
-    });
-    return groups;
-  }, [sortedRules]);
-
-  const visualRules = useMemo(() => {
-    const rulesList: CategoryRule[] = [];
-    const allCategories = [...categories, { id: 0, name: 'Uncategorized' }];
-    allCategories.forEach((cat) => {
-      if (expandedCategories.has(cat.id!)) {
-        const catRules = groupedRules[cat.id!] || [];
-        rulesList.push(...catRules);
-      }
-    });
-    return rulesList;
-  }, [groupedRules, categories, expandedCategories]);
-
-  useEffect(() => {
-    if (idToFocusRef.current && visualRules.length > 0) {
-      const rule = visualRules.find(r => r.id === idToFocusRef.current);
-      if (rule) {
-        setActiveCell({ id: rule.id!, col: 0 });
-        setSelectionTrigger('keyboard');
-        idToFocusRef.current = null;
-      }
-    }
-  }, [visualRules]);
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 8,
-      },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    })
-  );
-
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (over && active.id !== over.id) {
-      const activeRule = rules.find(r => r.id === active.id);
-      if (!activeRule) return;
-
-      if (String(over.id).startsWith('category-')) {
-        const targetCategoryId = parseInt(String(over.id).replace('category-', ''), 10);
-        if (activeRule.category_id !== targetCategoryId) {
-          await db.category_rules.update(activeRule.id!, { 
-            category_id: targetCategoryId,
-            updated_at: Date.now() 
-          });
-          setExpandedCategories(prev => new Set(prev).add(targetCategoryId));
-        }
-        return;
-      }
-
-      const globalOldIndex = sortedRules.findIndex(r => r.id === active.id);
-      if (globalOldIndex !== -1) {
-        let newSorted = [...sortedRules];
-        const oldVisualIndex = visualRules.findIndex(r => r.id === active.id);
-        const newVisualIndex = visualRules.findIndex(r => r.id === over.id);
-        
-        newSorted.splice(globalOldIndex, 1);
-        
-        // Find over.id position in the NEW array
-        let insertIndex = newSorted.findIndex(r => r.id === over.id);
-        if (oldVisualIndex < newVisualIndex) {
-            insertIndex += 1;
-        }
-
-        const targetRule = rules.find(r => r.id === over.id);
-        let newCategoryId = activeRule.category_id;
-        if (targetRule && activeRule.category_id !== targetRule.category_id) {
-          newCategoryId = targetRule.category_id;
-          setExpandedCategories(prev => new Set(prev).add(targetRule.category_id));
-        }
-
-        newSorted.splice(insertIndex, 0, { ...activeRule, category_id: newCategoryId });
-
-        await db.transaction('rw', db.category_rules, async () => {
-          for (let i = 0; i < newSorted.length; i++) {
-            const rule = newSorted[i] as CategoryRule;
-            await db.category_rules.update(rule.id!, { 
-              priority: i, 
-              category_id: rule.id === activeRule.id ? newCategoryId : rule.category_id,
-              updated_at: Date.now() 
-            });
-          }
-        });
-      }
-    }
-  };
-
-  const handleApplyRules = async () => {
-    try {
-      setError(null);
-      setApplySuccess(null);
-      const allTransactions = await db.transactions.toArray();
-      const uncategorized = allTransactions.filter(t => !t.category_id);
-      const allRules = await db.category_rules.orderBy('priority').toArray();
-      
-      if (uncategorized.length === 0 || allRules.length === 0) {
-        setApplySuccess('No uncategorized transactions to match.');
-        setTimeout(() => setApplySuccess(null), 3000);
-        return;
-      }
-
-      let appliedCount = 0;
-      await db.transaction('rw', db.transactions, async () => {
-        for (const transaction of uncategorized) {
-          const categoryId = categorizeDescription(transaction.description, allRules);
-          if (categoryId) {
-            await db.transactions.update(transaction.id!, {
-              category_id: categoryId,
-              updated_at: Date.now()
-            });
-            appliedCount++;
-          }
-        }
-      });
-      setApplySuccess(`Applied rules to ${appliedCount} transactions.`);
-      setTimeout(() => setApplySuccess(null), 3000);
-    } catch (err) {
-      console.error("Failed to apply rules:", err);
-      setError("Failed to apply rules.");
-      setTimeout(() => setError(null), 3000);
-    }
-  };
-
-  const handleUpdate = async (id: number, field: keyof CategoryRule, value: any) => {
-    await db.category_rules.update(id, { [field]: value, updated_at: Date.now() });
-  };
-
-  const handleAdd = async (categoryId?: number | React.MouseEvent) => {
-    setError(null);
-    let targetCategoryId = 0;
-    if (typeof categoryId === 'number') {
-      targetCategoryId = categoryId;
-    } else if (activeCell) {
-      const activeRule = rules.find(r => r.id === activeCell.id);
-      if (activeRule) {
-        targetCategoryId = activeRule.category_id;
-      }
-    } else if (categories.length > 0) {
-      targetCategoryId = categories[0].id!;
-    }
-
-    const id = await db.category_rules.add({ 
-      search_value: '', 
-      category_id: targetCategoryId, 
-      priority: rules.length, 
-      updated_at: Date.now() 
-    });
-    
-    setExpandedCategories(prev => new Set(prev).add(targetCategoryId));
-    newRecordIdRef.current = id as number;
-    idToFocusRef.current = id as number;
-  };
-
-  const handleDelete = async (id: number) => {
-    await db.category_rules.delete(id);
-  };
-
-  const handleCellClick = (id: number, col: number) => {
-    if (activeCell?.id === id && activeCell?.col === col) return;
-    newRecordIdRef.current = null;
-    setSelectionTrigger('mouse');
-    setActiveCell({ id, col });
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent, id: number, colIndex: number) => {
-    const target = e.target as HTMLInputElement;
-    const currentIndex = visualRules.findIndex(r => r.id === id);
-    if (currentIndex === -1) return;
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault?.();
-      setSelectionTrigger('keyboard');
-      if (currentIndex < visualRules.length - 1) setActiveCell({ id: visualRules[currentIndex + 1].id!, col: colIndex });
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault?.();
-      setSelectionTrigger('keyboard');
-      if (currentIndex > 0) setActiveCell({ id: visualRules[currentIndex - 1].id!, col: colIndex });
-    } else if (e.key === 'ArrowRight') {
-      const isSelectLike = colIndex === 1; // Category select
-      const isAtEnd = target.selectionEnd === (target.value?.length || 0);
-
-      if (isSelectLike || isAtEnd || (e.target as HTMLSelectElement).tagName === 'SELECT') {
-        if (colIndex < 1) {
-          e.preventDefault?.();
-          setSelectionTrigger('keyboard');
-          setActiveCell({ id, col: colIndex + 1 });
-        }
-      }
-    } else if (e.key === 'ArrowLeft') {
-      const isSelectLike = colIndex === 1; // Category select
-      const isAtStart = target.selectionStart === 0;
-
-      if (isSelectLike || isAtStart || (e.target as HTMLSelectElement).tagName === 'SELECT') {
-        if (colIndex > 0) {
-          e.preventDefault?.();
-          setSelectionTrigger('keyboard');
-          setActiveCell({ id, col: colIndex - 1 });
-        }
-      }
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      if (e.key === 'Enter') e.preventDefault?.();
-      newRecordIdRef.current = null;
-      setSelectionTrigger('keyboard');
-      if (colIndex < 1) {
-        setActiveCell({ id, col: colIndex + 1 });
-      } else if (currentIndex < visualRules.length - 1) {
-        setActiveCell({ id: visualRules[currentIndex + 1].id!, col: 0 });
-      } else {
-        setActiveCell(null);
-      }
-    } else if (e.key === 'Escape') {
-      if (newRecordIdRef.current === id) {
-        db.category_rules.delete(id);
-        newRecordIdRef.current = null;
-      }
-      setActiveCell(null);
-    }
-  };
-
-  const handlePaste = async (e: React.ClipboardEvent) => {
-    const text = e.clipboardData.getData('text');
-    if (!text) return;
-
-    const lines = text.split(/\r?\n/).filter(line => line.trim());
-    if (lines.length <= 1) return; // Only bulk if multiple lines
-
-    e.preventDefault?.();
-    
-    let currentPriority = rules.length;
-    for (const line of lines) {
-      const parts = line.split(/\t/);
-      const searchValue = parts[0]?.trim();
-      const categoryName = parts[1]?.trim();
-
-      if (!searchValue) continue;
-
-      let categoryId: number | undefined;
-      if (categoryName) {
-        const cat = await db.categories.where('name').equals(categoryName).first();
-        categoryId = cat?.id;
-      }
-
-      if (!categoryId && categories.length > 0) {
-        categoryId = categories[0].id;
-      }
-
-      if (categoryId) {
-        await db.category_rules.add({
-          search_value: searchValue,
-          category_id: categoryId,
-          priority: currentPriority++,
-          updated_at: Date.now()
-        });
-      }
-    }
-    setActiveCell(null);
-  };
-
-  const handleBulkAdd = async () => {
-    setError(null);
-    const lines = bulkAddText.split(/\r?\n/).map(l => l.trim()).filter(l => l);
-    if (lines.length === 0) {
-      setError('Please enter at least one search value');
-      return;
-    }
-    if (bulkAddCategory === '') {
-      setError('Please select a category');
-      return;
-    }
-
-    try {
-      for (const val of lines) {
-        await db.category_rules.add({
-          search_value: val,
-          category_id: Number(bulkAddCategory),
-          priority: rules.length,
-          updated_at: Date.now()
-        });
-      }
-      setExpandedCategories(prev => new Set(prev).add(Number(bulkAddCategory)));
-      setIsBulkAddOpen(false);
-      setBulkAddText('');
-      setBulkAddCategory('');
-    } catch (err: any) {
-      setError(err.message || 'Failed to bulk add rules');
-    }
-  };
-
-  return (
-    <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm relative">
-      {isBulkAddOpen && createPortal(
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 animate-fade-in">
-          <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" onClick={() => setIsBulkAddOpen(false)} />
-          <div className="relative bg-white dark:bg-slate-900 w-full max-w-lg rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-full border border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
-              <div className="flex items-center gap-2">
-                <Plus className="w-5 h-5 text-blue-500" />
-                <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Bulk Add Rules</h2>
-              </div>
-              <button 
-                onClick={() => setIsBulkAddOpen(false)}
-                className="p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300 rounded-lg transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            
-            <div className="p-6 space-y-4 overflow-y-auto">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Category to Assign</label>
-                <select
-                  value={bulkAddCategory}
-                  onChange={(e) => setBulkAddCategory(e.target.value === '' ? '' : Number(e.target.value))}
-                  className="w-full border border-slate-200 dark:border-slate-700 rounded-lg shadow-sm focus:border-blue-500 focus:ring-blue-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm px-3 py-2"
-                >
-                  <option value="" disabled>Select a category...</option>
-                  <option value={0}>Uncategorized</option>
-                  {categories.map((cat: any) => (
-                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Search Values (One per line)</label>
-                <textarea
-                  value={bulkAddText}
-                  onChange={(e) => setBulkAddText(e.target.value)}
-                  placeholder="e.g.&#10;ALDI&#10;Burger King&#10;Netflix..."
-                  rows={8}
-                  className="w-full border border-slate-200 dark:border-slate-700 rounded-lg shadow-sm focus:border-blue-500 focus:ring-blue-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-sm p-3 resize-y"
-                  spellCheck={false}
-                />
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex justify-end gap-3 rounded-b-xl shrink-0">
-              <button
-                onClick={() => setIsBulkAddOpen(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors border border-transparent"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleBulkAdd}
-                disabled={!bulkAddText.trim() || bulkAddCategory === ''}
-                className="px-6 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed border-transparent"
-              >
-                Add Rules
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-      <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center justify-between rounded-t-xl relative">
-        {error && (
-          <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 animate-bounce">
-            <div className="bg-rose-500 text-white px-4 py-2 rounded-lg shadow-lg flex items-center gap-2 text-sm font-bold">
-              <AlertCircle className="w-4 h-4" />
-              {error}
-            </div>
-          </div>
-        )}
-        <div className="flex items-center gap-2">
-          <Zap className="w-4 h-4 text-slate-400 dark:text-slate-500" />
-          <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Auto-Categorization Rules</h3>
-        </div>
-        <div className="flex items-center gap-2">
-          {applySuccess && (
-            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-md animate-fade-in mr-2">
-              {applySuccess}
-            </span>
-          )}
-          <button 
-            onClick={handleApplyRules} 
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 rounded-lg text-xs font-bold transition-colors shadow-sm border border-emerald-100 dark:border-emerald-800/50"
-            title="Apply rules to uncategorized transactions"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Apply rules to uncategorized transactions
-          </button>
-          <button 
-            onClick={() => setIsBulkAddOpen(true)} 
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 rounded-lg text-xs font-bold transition-colors shadow-sm border border-blue-100 dark:border-blue-800/50"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Bulk Add Rules
-          </button>
-        </div>
-      </div>
-      <div className="">
-        <DndContext 
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-        >
-          <table className="w-full text-left border-collapse table-fixed">
-            <thead className="bg-slate-50/50 dark:bg-slate-800/30">
-              <tr className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
-                <th className={cn("px-4 w-12 text-center", compactView ? "py-1.5" : "py-2")}></th>
-                <th className={cn("px-4", compactView ? "py-1.5" : "py-2")}>Search Value</th>
-                <th className={cn("px-4 w-48", compactView ? "py-1.5" : "py-2")}>Category</th>
-                <th className="w-12"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              <SortableContext 
-                items={visualRules.map(r => (r as CategoryRule).id!)}
-                strategy={verticalListSortingStrategy}
-              >
-                {[...categories, { id: 0, name: 'Uncategorized' }].map((category) => {
-                  const catId = category.id!;
-                  const catRules = groupedRules[catId] || [];
-                  if (catId === 0 && catRules.length === 0) return null; // Don't show Uncategorized if empty
-                  
-                  const isExpanded = expandedCategories.has(catId);
-
-                  return (
-                    <React.Fragment key={catId}>
-                      <DroppableCategoryHeader
-                        categoryId={catId}
-                        categoryName={category.name}
-                        ruleCount={catRules.length}
-                        isExpanded={isExpanded}
-                        onToggle={() => toggleCategory(catId)}
-                        onAdd={() => handleAdd(catId)}
-                      />
-                      {isExpanded && (catRules as CategoryRule[]).map((rule) => {
-                        return (
-                          <SortableRuleRow 
-                            key={rule.id}
-                            rule={rule}
-                            activeCell={activeCell}
-                            handleCellClick={handleCellClick}
-                            setActiveCell={setActiveCell}
-                            handleUpdate={handleUpdate}
-                            handleDelete={handleDelete}
-                            handleKeyDown={handleKeyDown}
-                            handlePaste={handlePaste}
-                            categories={categories}
-                            compactView={compactView}
-                            inputRef={inputRef}
-                          />
-                        );
-                      })}
-                    </React.Fragment>
-                  );
-                })}
-              </SortableContext>
-            </tbody>
-          </table>
-        </DndContext>
-      </div>
-    </div>
-  );
-}
-
-const DroppableCategoryHeader: React.FC<{
-  categoryId: number;
-  categoryName: string;
-  ruleCount: number;
-  isExpanded: boolean;
-  onToggle: () => void;
-  onAdd: () => void;
-}> = ({ categoryId, categoryName, ruleCount, isExpanded, onToggle, onAdd }) => {
-  const { setNodeRef, isOver } = useDroppable({
-    id: `category-${categoryId}`,
-  });
-
-  return (
-    <tr 
-      ref={setNodeRef}
-      className={cn(
-        "cursor-pointer transition-colors",
-        isOver ? "bg-blue-50 dark:bg-blue-900/30" : "bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100/50 dark:hover:bg-slate-800/50"
-      )}
-      onClick={onToggle}
-    >
-      <td colSpan={4} className="px-4 py-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            <span>{categoryName}</span>
-            <span className="bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded-full text-[9px]">
-              {ruleCount}
-            </span>
-          </div>
-          <button 
-            onClick={(e) => { e.stopPropagation(); onAdd(); }}
-            className="flex items-center gap-1 text-blue-500 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
-          >
-            <Plus className="w-3 h-3" />
-            Add rule
-          </button>
-        </div>
-      </td>
-    </tr>
-  );
-};
-
-const SortableRuleRow: React.FC<{
-  rule: CategoryRule;
-  activeCell: { id: number; col: number } | null;
-  handleCellClick: (id: number, col: number) => void;
-  setActiveCell: (cell: { id: number; col: number } | null) => void;
-  handleUpdate: (id: number, field: keyof CategoryRule, value: any) => void;
-  handleDelete: (id: number) => void;
-  handleKeyDown: (e: React.KeyboardEvent, id: number, colIndex: number) => void;
-  handlePaste: (e: React.ClipboardEvent) => void;
-  categories: Category[];
-  compactView: boolean;
-  inputRef: React.RefObject<HTMLInputElement>;
-}> = ({
-  rule,
-  activeCell,
-  handleCellClick,
-  setActiveCell,
-  handleUpdate,
-  handleDelete,
-  handleKeyDown,
-  handlePaste,
-  categories,
-  compactView,
-  inputRef
-}) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging
-  } = useSortable({ id: rule.id! });
-
-  const style = {
-    transform: CSS.Translate.toString(transform),
-    transition,
-    zIndex: isDragging ? 10 : 1,
-    position: 'relative' as const,
-  };
-
-  return (
-    <tr 
-      ref={setNodeRef}
-      style={style}
-      className={cn(
-        "group hover:bg-slate-50/50 dark:hover:bg-slate-800/20",
-        isDragging && "opacity-70"
-      )}
-    >
-      <td className={cn("w-12 px-2 text-center cursor-grab active:cursor-grabbing", compactView ? "py-1" : "py-2", isDragging && "relative z-50 bg-blue-50 dark:bg-blue-900/40 shadow border-y border-blue-200")} {...attributes} {...listeners}>
-        <GripVertical className="w-4 h-4 text-slate-300 group-hover:text-slate-400" />
-      </td>
-      <td 
-        className={cn(
-          "px-4 text-left w-full",
-          compactView ? "py-1" : "py-2",
-          activeCell?.id === rule.id && activeCell?.col === 0 && "bg-white dark:bg-slate-800 z-10 ring-2 ring-inset ring-blue-500",
-          isDragging && "relative z-50 bg-blue-50 dark:bg-blue-900/40 shadow border-y border-blue-200"
-        )}
-        onClick={() => handleCellClick(rule.id!, 0)}
-      >
-        {activeCell?.id === rule.id && activeCell?.col === 0 ? (
-          <TextInput
-            inputRef={inputRef}
-            autoFocus
-            className="w-full bg-transparent border-none p-0 text-sm focus:outline-none dark:text-slate-100"
-            placeholder="Enter search value..."
-            value={rule.search_value}
-            onChange={(val) => handleUpdate(rule.id!, 'search_value', val)}
-            onBlur={() => setActiveCell(null)}
-            onKeyDown={(e) => handleKeyDown(e, rule.id!, 0)}
-            onPaste={handlePaste}
-          />
-        ) : (
-          <span className={cn("text-sm truncate block", !rule.search_value.trim() ? "text-red-500 italic" : "text-slate-700 dark:text-slate-300")}>
-            {rule.search_value || 'Empty search value'}
-          </span>
-        )}
-      </td>
-      <td 
-        className={cn(
-          "w-48 px-4",
-          compactView ? "py-1" : "py-2",
-          activeCell?.id === rule.id && activeCell?.col === 1 && "bg-white dark:bg-slate-800 z-10 ring-2 ring-inset ring-blue-500",
-          isDragging && "relative z-50 bg-blue-50 dark:bg-blue-900/40 shadow border-y border-blue-200"
-        )}
-        onClick={() => handleCellClick(rule.id!, 1)}
-      >
-        {activeCell?.id === rule.id && activeCell?.col === 1 ? (
-          <CustomSelect
-            value={rule.category_id}
-            onChange={(val) => handleUpdate(rule.id!, 'category_id', val)}
-            options={[
-              { value: 0, label: 'Select category...', icon: <Tag className="w-4 h-4 text-slate-300" /> },
-              ...categories.map(c => ({
-                value: c.id!,
-                label: c.name,
-                icon: c.icon ? ICON_MAP[c.icon] : <Tag className="w-4 h-4" />
-              }))
-            ]}
-            className="w-full"
-            variant="table"
-            onKeyDown={(e) => handleKeyDown(e, rule.id!, 1)}
-          />
-        ) : (
-          <div className="flex items-center gap-2 text-sm truncate">
-            {(() => {
-              const cat = categories.find(c => c.id === rule.category_id);
-              return (
-                <>
-                  {cat?.icon ? ICON_MAP[cat.icon] : <Tag className={cn("w-4 h-4", rule.category_id === 0 ? "text-red-400" : "text-slate-400")} />}
-                  <span className={cn("truncate", rule.category_id === 0 ? "text-red-500 italic" : "text-slate-500 dark:text-slate-400")}>
-                    {cat?.name || 'Select category...'}
-                  </span>
-                </>
-              );
-            })()}
-          </div>
-        )}
-      </td>
-      <td className={cn("w-12 px-2 text-center", compactView ? "py-1" : "py-2", isDragging && "relative z-50 bg-blue-50 dark:bg-blue-900/40 shadow border-y border-blue-200")}>
-        <DeleteButton onDelete={() => handleDelete(rule.id!)} />
-      </td>
-    </tr>
-  );
-}
-
 export function SettingsView({ 
   currentFilePath, 
   sessionPassword,
+  onSessionPasswordChange,
   onOpen, 
   onSave, 
   onSaveAs,
@@ -1994,12 +1328,14 @@ export function SettingsView({
 }: { 
   currentFilePath?: string | null, 
   sessionPassword?: string | null,
+  onSessionPasswordChange?: (password: string | null) => void,
   onOpen?: () => void, 
   onSave?: () => void, 
   onSaveAs?: () => void,
   onClearData?: () => void,
   initialTab?: 'accounts' | 'categories' | 'automation' | 'ui' | 'data' | 'banking'
 } = {}) {
+  const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<'accounts' | 'categories' | 'automation' | 'ui' | 'data' | 'banking'>(initialTab);
 
   useEffect(() => {
@@ -2016,9 +1352,9 @@ export function SettingsView({
   };
 
   const accentColor = settings?.find(s => s.key === 'accentColor')?.value || '#2563eb';
-  const topBarColor = settings?.find(s => s.key === 'topBarColor')?.value || '#f8fafc';
+  const darkMode = Boolean(settings?.find(s => s.key === 'darkMode')?.value);
+  const { topBarColor } = resolveTopBarTheme(settings?.find(s => s.key === 'topBarColor')?.value, darkMode);
   const homeCurrency = settings?.find(s => s.key === 'homeCurrency')?.value || '€';
-  const darkMode = settings?.find(s => s.key === 'darkMode')?.value || false;
   const compactView = settings?.find(s => s.key === 'compactView')?.value ?? true;
   
   const handleBackup = async () => {
@@ -2071,10 +1407,15 @@ export function SettingsView({
   };
 
   const [isConfirmingRestore, setIsConfirmingRestore] = useState(false);
+  const [restoreNeedsPassword, setRestoreNeedsPassword] = useState(false);
+  const [restorePassword, setRestorePassword] = useState('');
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [isConfirmingClear, setIsConfirmingClear] = useState(false);
   const [assocSuccess, setAssocSuccess] = useState<string | null>(null);
   const [assocError, setAssocError] = useState<string | null>(null);
   const [showPasswordSetup, setShowPasswordSetup] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const hasPassword = useMemo(() => !!settings?.find(s => s.key === 'appPasswordHash')?.value, [settings]);
@@ -2097,84 +1438,192 @@ export function SettingsView({
       await db.settings.put({ key: 'appPasswordHash', value: hash, updated_at: Date.now() });
       await db.settings.put({ key: 'appPasswordSalt', value: salt, updated_at: Date.now() });
 
+      // Encrypt stored EnableBanking private key if present in plaintext
+      const pkObj = await db.settings.get('enableBanking_privateKey');
+      if (pkObj?.value && typeof pkObj.value === 'string' && !pkObj.value.startsWith('OFF_ENC::')) {
+        const encryptedKey = await encryptData(pkObj.value, newPassword);
+        await db.settings.put({ key: 'enableBanking_privateKey', value: encryptedKey, updated_at: Date.now() });
+      }
+
+      onSessionPasswordChange?.(newPassword);
+
       try {
-        const currentFilePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-        if (currentFilePath && (window as any).__TAURI_INTERNALS__) {
-          await saveDatabaseToFile(currentFilePath, newPassword);
+        const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
+        if (activePath && (window as any).__TAURI_INTERNALS__) {
+          await saveDatabaseToFile(activePath, newPassword);
         }
       } catch (e: any) {
         console.error("Save after password change failed", e);
       }
       
-      setSecuritySuccessMessage('Password successfully updated');
+      setSecuritySuccessMessage('Password successfully set');
       setShowPasswordSetup(false);
       setNewPassword('');
       setConfirmPassword('');
+      setError(null);
       setTimeout(() => setSecuritySuccessMessage(null), 5000);
-      setTimeout(() => window.location.reload(), 1000); // Reload App
     } catch (err) {
       console.error(err);
       setError('Failed to configure password');
     }
   };
 
+  const handleChangePassword = async () => {
+    if (!currentPassword) {
+      setError("Please enter your current password");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("New passwords don't match");
+      return;
+    }
+    if (newPassword.length < 1) {
+      setError("New password cannot be empty");
+      return;
+    }
+
+    try {
+      const hashObj = await db.settings.get('appPasswordHash');
+      const saltObj = await db.settings.get('appPasswordSalt');
+      if (!hashObj?.value || !saltObj?.value) {
+        setError('No existing password found');
+        return;
+      }
+
+      const currentHash = await hashPassword(currentPassword, saltObj.value as string);
+      if (currentHash !== hashObj.value) {
+        setError('Current password is incorrect');
+        return;
+      }
+
+      // Re-encrypt EnableBanking private key if present
+      const pkObj = await db.settings.get('enableBanking_privateKey');
+      if (pkObj?.value && typeof pkObj.value === 'string') {
+        if (pkObj.value.startsWith('OFF_ENC::')) {
+          const decryptedKey = await decryptData(pkObj.value, currentPassword);
+          const reEncryptedKey = await encryptData(decryptedKey, newPassword);
+          await db.settings.put({ key: 'enableBanking_privateKey', value: reEncryptedKey, updated_at: Date.now() });
+        } else {
+          const encryptedKey = await encryptData(pkObj.value, newPassword);
+          await db.settings.put({ key: 'enableBanking_privateKey', value: encryptedKey, updated_at: Date.now() });
+        }
+      }
+
+      const newSalt = generateSaltHex();
+      const newHash = await hashPassword(newPassword, newSalt);
+      await db.settings.put({ key: 'appPasswordHash', value: newHash, updated_at: Date.now() });
+      await db.settings.put({ key: 'appPasswordSalt', value: newSalt, updated_at: Date.now() });
+
+      onSessionPasswordChange?.(newPassword);
+
+      try {
+        const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
+        if (activePath && (window as any).__TAURI_INTERNALS__) {
+          await saveDatabaseToFile(activePath, newPassword);
+        }
+      } catch (e: any) {
+        console.error("Save after password change failed", e);
+        showToast({ type: 'warning', message: 'Password changed locally, but saving the linked .fin file failed.' });
+      }
+
+      setSecuritySuccessMessage('Password successfully changed');
+      setShowChangePassword(false);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setError(null);
+      setTimeout(() => setSecuritySuccessMessage(null), 5000);
+    } catch (err) {
+      console.error(err);
+      setError('Failed to change password');
+    }
+  };
+
   const handleRemovePassword = async () => {
+    const pkObj = await db.settings.get('enableBanking_privateKey');
+    if (pkObj?.value && typeof pkObj.value === 'string' && pkObj.value.startsWith('OFF_ENC::')) {
+      if (sessionPassword) {
+        try {
+          const decryptedKey = await decryptData(pkObj.value, sessionPassword);
+          await db.settings.put({ key: 'enableBanking_privateKey', value: decryptedKey, updated_at: Date.now() });
+        } catch (err) {
+          console.error('Failed to decrypt EnableBanking private key while removing password', err);
+          setError('Could not decrypt stored banking private key with current session password.');
+          return;
+        }
+      }
+    }
+
     await db.settings.delete('appPasswordHash');
     await db.settings.delete('appPasswordSalt');
     await db.settings.put({ key: 'fileEncryptionEnabled', value: false, updated_at: Date.now() });
+    onSessionPasswordChange?.(null);
 
     try {
-      const currentFilePath = settings?.find(s => s.key === 'currentFilePath')?.value;
-      if (currentFilePath && (window as any).__TAURI_INTERNALS__) {
-        await saveDatabaseToFile(currentFilePath, null);
+      const activePath = settings?.find(s => s.key === 'currentFilePath')?.value;
+      if (activePath && (window as any).__TAURI_INTERNALS__) {
+        await saveDatabaseToFile(activePath, null);
       }
     } catch (e: any) {
       console.error("Save after password removal failed", e);
     }
 
+    setShowChangePassword(false);
     setSecuritySuccessMessage('Password protection removed');
     setTimeout(() => setSecuritySuccessMessage(null), 5000);
-    setTimeout(() => window.location.reload(), 1000); // Reload App
   };
 
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    setIsConfirmingRestore(true);
-    // Store the file in a ref to use after confirmation
+    setRestoreError(null);
+    setRestorePassword('');
     restoreFileRef.current = file;
+
+    const previewText = await file.text();
+    setRestoreNeedsPassword(previewText.trim().startsWith('OFF_ENC::'));
+    setIsConfirmingRestore(true);
   };
 
   const executeRestore = async () => {
     const file = restoreFileRef.current;
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      try {
-        let text = event.target?.result as string;
-        
-        if (text.startsWith('OFF_ENC::')) {
-          if (!sessionPassword) {
-            alert('This file is encrypted. You must unlock the app with the correct password first, or log out and log back in.');
-            setIsConfirmingRestore(false);
-            return;
-          }
-          text = await decryptData(text, sessionPassword);
-        }
-
-        await processImportData(text);
-        
-        setIsConfirmingRestore(false);
-        window.location.reload();
-      } catch (err) {
-        console.error(err);
-        alert('Failed to restore data. Invalid file format.');
-        setIsConfirmingRestore(false);
+    try {
+      setRestoreError(null);
+      let text = (await file.text()).trim();
+      if (text.charCodeAt(0) === 0xFEFF) {
+        text = text.slice(1);
       }
-    };
-    reader.readAsText(file);
+
+      if (text.startsWith('OFF_ENC::')) {
+        const pwdToUse = restorePassword || sessionPassword;
+        if (!pwdToUse) {
+          setRestoreNeedsPassword(true);
+          setRestoreError('Please enter the password for this encrypted backup file.');
+          return;
+        }
+        try {
+          text = await decryptData(text, pwdToUse);
+        } catch {
+          setRestoreNeedsPassword(true);
+          setRestoreError('Incorrect password for this backup file.');
+          return;
+        }
+      }
+
+      await processImportData(text);
+      try { localStorage.removeItem('onefilefinance_unsaved_local'); } catch {}
+      setIsConfirmingRestore(false);
+      setRestoreNeedsPassword(false);
+      setRestorePassword('');
+      window.location.reload();
+    } catch (err) {
+      console.error(err);
+      setRestoreError('Failed to restore data. Invalid file format.');
+    }
   };
 
   const restoreFileRef = useRef<File | null>(null);
@@ -2220,8 +1669,8 @@ export function SettingsView({
               <AccountTable />
             </div>
 
-            <div className="pt-8 border-t border-slate-100">
-              <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 mb-6">
+            <div className="pt-8 border-t border-slate-100 dark:border-slate-800">
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-6">
                 <LayoutDashboard className="w-5 h-5 text-accent" />
                 Account Types
               </h2>
@@ -2232,7 +1681,7 @@ export function SettingsView({
 
         {activeTab === 'categories' && (
           <section className="animate-fade-in max-w-2xl">
-            <h2 className="text-xl font-bold text-slate-900 mb-6 flex items-center gap-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 mb-6 flex items-center gap-2">
               <Tag className="w-5 h-5 text-accent" />
               Categories
             </h2>
@@ -2242,11 +1691,7 @@ export function SettingsView({
 
         {activeTab === 'automation' && (
           <section className="animate-fade-in">
-            <h2 className="text-xl font-bold text-slate-900 mb-6 flex items-center gap-2">
-              <Zap className="w-5 h-5 text-accent" />
-              Auto-Categorization Rules
-            </h2>
-            <CategoryRuleTable />
+            <AutomationSettings />
           </section>
         )}
 
@@ -2328,7 +1773,15 @@ export function SettingsView({
                     <div className="flex items-center gap-3">
                       <label className="flex items-center gap-3 cursor-pointer group">
                         <div 
-                          onClick={() => updateSetting('darkMode', !darkMode)}
+                          onClick={async () => {
+                            const nextDarkMode = !darkMode;
+                            await updateSetting('darkMode', nextDarkMode);
+                            if (nextDarkMode && getColorLuminance(topBarColor) > 0.5) {
+                              await updateSetting('topBarColor', DEFAULT_DARK_TOP_BAR_COLOR);
+                            } else if (!nextDarkMode && getColorLuminance(topBarColor) <= 0.5) {
+                              await updateSetting('topBarColor', DEFAULT_LIGHT_TOP_BAR_COLOR);
+                            }
+                          }}
                           className={cn(
                             "w-10 h-5 rounded-full transition-colors relative",
                             darkMode ? "bg-accent" : "bg-slate-300 dark:bg-slate-700"
@@ -2527,10 +1980,27 @@ export function SettingsView({
                   </div>
                 )}
                 {isConfirmingRestore && (
-                  <div className="mt-4 p-4 bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-900/40 rounded-xl animate-fade-in">
-                    <p className="text-sm text-rose-800 dark:text-rose-400 font-medium mb-3">
+                  <div className="mt-4 p-4 bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-900/40 rounded-xl animate-fade-in space-y-3">
+                    <p className="text-sm text-rose-800 dark:text-rose-400 font-medium">
                       Warning: This will overwrite all current data. Are you sure?
                     </p>
+                    {restoreNeedsPassword && (
+                      <div>
+                        <label className="block text-xs font-semibold text-rose-800 dark:text-rose-300 mb-1">
+                          Backup File Password {sessionPassword ? '(leave blank to try current password)' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          value={restorePassword}
+                          onChange={(e) => { setRestorePassword(e.target.value); setRestoreError(null); }}
+                          placeholder="Enter decryption password..."
+                          className="w-full max-w-xs px-3 py-1.5 bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 rounded-lg text-sm text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                    {restoreError && (
+                      <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{restoreError}</p>
+                    )}
                     <div className="flex gap-2">
                       <button 
                         onClick={executeRestore}
@@ -2539,7 +2009,12 @@ export function SettingsView({
                         Yes, Overwrite Everything
                       </button>
                       <button 
-                        onClick={() => setIsConfirmingRestore(false)}
+                        onClick={() => {
+                          setIsConfirmingRestore(false);
+                          setRestoreNeedsPassword(false);
+                          setRestorePassword('');
+                          setRestoreError(null);
+                        }}
                         className="px-4 py-2 bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-bold rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-colors"
                       >
                         Cancel
@@ -2592,7 +2067,7 @@ export function SettingsView({
                       <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-1">Password Protection</h4>
                       <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">Require a password to access this app and optionally encrypt backup files.</p>
                     </div>
-                    <div>
+                    <div className="flex flex-wrap gap-2">
                       {!hasPassword ? (
                         <button 
                           onClick={() => { setShowPasswordSetup(true); setError(null); }}
@@ -2601,15 +2076,84 @@ export function SettingsView({
                           Set Password
                         </button>
                       ) : (
-                        <button 
-                          onClick={handleRemovePassword}
-                          className="px-4 py-2 bg-rose-50 dark:bg-rose-900/20 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-sm font-bold rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors whitespace-nowrap"
-                        >
-                          Remove Password
-                        </button>
+                        <>
+                          <button 
+                            onClick={() => {
+                              setShowChangePassword(!showChangePassword);
+                              setCurrentPassword('');
+                              setNewPassword('');
+                              setConfirmPassword('');
+                              setError(null);
+                            }}
+                            className="px-4 py-2 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-bold rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap"
+                          >
+                            Change Password
+                          </button>
+                          <button 
+                            onClick={handleRemovePassword}
+                            className="px-4 py-2 bg-rose-50 dark:bg-rose-900/20 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-sm font-bold rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors whitespace-nowrap"
+                          >
+                            Remove Password
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
+
+                  {showChangePassword && hasPassword && (
+                    <div className="pt-4 border-t border-slate-200 dark:border-slate-700/50 space-y-4 animate-fade-in">
+                      <div className="space-y-4 max-w-sm">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Current Password</label>
+                          <input 
+                            type="password" 
+                            value={currentPassword}
+                            onChange={(e) => { setCurrentPassword(e.target.value); setError(null); }}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">New Password</label>
+                          <input 
+                            type="password" 
+                            value={newPassword}
+                            onChange={(e) => { setNewPassword(e.target.value); setError(null); }}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Confirm New Password</label>
+                          <input 
+                            type="password" 
+                            value={confirmPassword}
+                            onChange={(e) => { setConfirmPassword(e.target.value); setError(null); }}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        {error && (
+                          <div className="text-sm font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-4 h-4" />
+                            {error}
+                          </div>
+                        )}
+                        <div className="flex gap-2">
+                          <button 
+                            onClick={handleChangePassword}
+                            disabled={!currentPassword || !newPassword || !confirmPassword}
+                            className="flex-1 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-lg transition-colors disabled:opacity-50"
+                          >
+                            Update Password
+                          </button>
+                          <button 
+                            onClick={() => { setShowChangePassword(false); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); setError(null); }}
+                            className="px-4 py-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-sm font-bold rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {showPasswordSetup && !hasPassword && (
                     <div className="pt-4 border-t border-slate-200 dark:border-slate-700/50 space-y-4 animate-fade-in">
@@ -2676,7 +2220,7 @@ export function SettingsView({
                                 await saveDatabaseToFile(currentFilePath, sessionPassword);
                               }
                             } catch (e: any) {
-                              alert("Could not update file with new encryption setting: " + (e.message || 'unknown error'));
+                              showToast({ type: 'error', message: "Could not update file with new encryption setting: " + (e.message || 'unknown error') });
                             }
                           }}
                           className={cn(
@@ -2857,6 +2401,14 @@ function BankingSettingsSection({ sessionPassword }: { sessionPassword?: string 
         </div>
 
         <div className="space-y-6">
+          {!(window as any).__TAURI_INTERNALS__ && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 rounded-xl flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-sm text-amber-800 dark:text-amber-200">
+                <span className="font-semibold">Desktop App Required:</span> Direct bank synchronization via EnableBanking requires the OneFileFinance desktop application.
+              </div>
+            </div>
+          )}
           <div className="text-sm text-slate-600 dark:text-slate-400 space-y-2">
             <p>
               To synchronize your accounts, you must provide your EnableBanking Application ID and your RSA Private Key (.pem file). 

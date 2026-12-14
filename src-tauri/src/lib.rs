@@ -1,6 +1,14 @@
 #[tauri::command]
 fn write_file_direct(path: String, content: String) -> Result<(), String> {
-    std::fs::write(&path, content).map_err(|e| e.to_string())
+    use std::path::Path;
+    let target = Path::new(&path);
+    let tmp_path = format!("{}.tmp", path);
+    std::fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -23,12 +31,21 @@ fn register_file_association() -> Result<String, String> {
         let exe_path = env::current_exe().map_err(|e| e.to_string())?;
         let exe_path_str = exe_path.to_str().unwrap_or("");
 
-        let _ = Command::new("cmd").args(["/C", "reg", "add", r#"HKCU\Software\Classes\.fin"#, "/ve", "/d", "OneFileFinance", "/f"]).output();
-        let _ = Command::new("cmd").args(["/C", "reg", "add", r#"HKCU\Software\Classes\OneFileFinance"#, "/ve", "/d", "OneFileFinance Database", "/f"]).output();
+        let run_reg = |args: &[&str]| -> Result<(), String> {
+            let output = Command::new("reg").args(args).output().map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Registry command failed: {}", stderr.trim()));
+            }
+            Ok(())
+        };
+
+        run_reg(&["add", r#"HKCU\Software\Classes\.fin"#, "/ve", "/d", "OneFileFinance", "/f"])?;
+        run_reg(&["add", r#"HKCU\Software\Classes\OneFileFinance"#, "/ve", "/d", "OneFileFinance Database", "/f"])?;
         let icon_path = format!("{},0", exe_path_str);
-        let _ = Command::new("cmd").args(["/C", "reg", "add", r#"HKCU\Software\Classes\OneFileFinance\DefaultIcon"#, "/ve", "/d", &icon_path, "/f"]).output();
+        run_reg(&["add", r#"HKCU\Software\Classes\OneFileFinance\DefaultIcon"#, "/ve", "/d", &icon_path, "/f"])?;
         let cmd = format!("\"{}\" \"%1\"", exe_path_str);
-        let _ = Command::new("cmd").args(["/C", "reg", "add", r#"HKCU\Software\Classes\OneFileFinance\shell\open\command"#, "/ve", "/d", &cmd, "/f"]).output();
+        run_reg(&["add", r#"HKCU\Software\Classes\OneFileFinance\shell\open\command"#, "/ve", "/d", &cmd, "/f"])?;
 
         Ok("File association registered".to_string())
     }
@@ -44,8 +61,9 @@ async fn open_auth_window(app: tauri::AppHandle, url: String) -> Result<(), Stri
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     use tauri::{Emitter, Manager};
 
+    let parsed_url = url.parse().map_err(|e| format!("Invalid auth URL: {}", e))?;
     let app_clone = app.clone();
-    let _window = WebviewWindowBuilder::new(&app, "bank-auth", WebviewUrl::External(url.parse().unwrap()))
+    let _window = WebviewWindowBuilder::new(&app, "bank-auth", WebviewUrl::External(parsed_url))
         .title("Connect to Bank")
         .inner_size(600.0, 800.0)
         .center()

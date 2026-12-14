@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db';
+import { db, type Transaction } from '../db';
 import { 
   calculateNetWorth, 
   calculateNetWorthYTD, 
@@ -13,7 +13,7 @@ import {
 import { formatAmount } from '../lib/formatters';
 import { NetWorthTab, SavingsRateTab, AccountsTab, CategoriesTab, CategoryDetailsTab, ForecastTab } from './ReportingTabs';
 
-export function ReportingView() {
+export function ReportingView({ onTransactionClick }: { onTransactionClick?: (tx: Transaction) => void } = {}) {
   const transactions = useLiveQuery(() => db.transactions.toArray());
   const accounts = useLiveQuery(() => db.accounts.toArray());
   const categories = useLiveQuery(() => db.categories.toArray());
@@ -47,12 +47,12 @@ export function ReportingView() {
 
     return {
       netWorth: calculateNetWorth(transactions),
-      netWorthYTD: calculateNetWorthYTD(transactions),
-      netWorth12M: calculateNetWorth12M(transactions),
-      monthlyAverage: calculateMonthlyAverage(transactions),
-      yearlyAverage: calculateYearlyAverage(transactions),
+      netWorthYTD: calculateNetWorthYTD(transactions, categories),
+      netWorth12M: calculateNetWorth12M(transactions, categories),
+      monthlyAverage: calculateMonthlyAverage(transactions, categories),
+      yearlyAverage: calculateYearlyAverage(transactions, categories),
       savingsRate: calculateSavingsRate(transactions, categories),
-      financialFreedomYears: calculateFinancialFreedomYears(transactions)
+      financialFreedomYears: calculateFinancialFreedomYears(transactions, categories)
     };
   }, [transactions, categories]);
 
@@ -166,6 +166,7 @@ export function ReportingView() {
           formatExactAmount={formatExactAmount}
           compactView={compactView} 
           initialFilters={initialCategoryDetailsFilter}
+          onTransactionClick={onTransactionClick}
         />
       )}
     </div>

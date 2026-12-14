@@ -21,7 +21,7 @@ interface TopBarProps {
   onRecurringClick: () => void;
   onImportClick: () => void;
   onReportingClick: () => void;
-  activeView: 'dashboard' | 'settings' | 'recurring' | 'import' | 'reporting';
+  activeView: 'dashboard' | 'settings' | 'recurring' | 'import' | 'reporting' | 'banking-sync';
 }
 
 function AccountIcon({ typeId, types }: { typeId: number, types: AccountType[] }) {
@@ -42,10 +42,13 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
   const moreAccounts = activeAccounts.filter(a => !a.show_in_top_bar);
 
   return (
-    <div className="h-16 bg-topbar border-b border-slate-200 dark:border-slate-800 px-6 flex items-center justify-between sticky top-0 z-30 shadow-sm transition-colors duration-300">
+    <div 
+      className="h-16 bg-topbar border-b border-slate-200 dark:border-slate-800 px-6 flex items-center justify-between sticky top-0 z-30 shadow-sm transition-colors duration-300"
+      style={{ color: 'var(--top-bar-text-color, inherit)' }}
+    >
       <div className="flex items-center gap-2 mr-8">
         <img src="favicon.svg" alt="OneFileFinance Logo" className="w-8 h-8" />
-        <span className="text-slate-900 dark:text-slate-100 font-bold text-lg tracking-tight hidden sm:block">OneFileFinance</span>
+        <span className="font-bold text-lg tracking-tight hidden sm:block">OneFileFinance</span>
       </div>
 
       <div className="flex-1 flex items-center gap-1 min-w-0 h-full overflow-visible">
@@ -56,7 +59,7 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
               "flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all whitespace-nowrap",
               (!selectedAccountId && activeView === 'dashboard')
                 ? "bg-accent text-white shadow-md shadow-accent/20" 
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
             )}
           >
             <LayoutDashboard className="w-4 h-4" />
@@ -71,7 +74,7 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
                 "flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all whitespace-nowrap",
                 (selectedAccountId === account.id && activeView === 'dashboard')
                   ? "bg-accent text-white shadow-md shadow-accent/20" 
-                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
               )}
             >
               <AccountIcon typeId={account.account_type_id} types={accountTypes} />
@@ -87,8 +90,8 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
               className={cn(
                 "flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all whitespace-nowrap",
                 (moreAccounts.some(a => a.id === selectedAccountId) && activeView === 'dashboard')
-                  ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800"
-                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  ? "bg-accent text-white shadow-md shadow-accent/20"
+                  : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
               )}
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -136,8 +139,8 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
           className={cn(
             "p-2 rounded-full transition-all",
             activeView === 'reporting' 
-              ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400" 
-              : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              ? "bg-accent text-white shadow-sm" 
+              : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
           )}
           title="Reports"
         >
@@ -148,8 +151,8 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
           className={cn(
             "p-2 rounded-full transition-all",
             activeView === 'import' 
-              ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400" 
-              : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              ? "bg-accent text-white shadow-sm" 
+              : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
           )}
           title="Import Transactions"
         >
@@ -160,8 +163,8 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
           className={cn(
             "p-2 rounded-full transition-all",
             activeView === 'recurring' 
-              ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400" 
-              : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              ? "bg-accent text-white shadow-sm" 
+              : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
           )}
           title="Recurring Transactions"
         >
@@ -172,8 +175,8 @@ export function TopBar({ selectedAccountId, onSelectAccount, onSettingsClick, on
           className={cn(
             "p-2 rounded-full transition-all",
             activeView === 'settings' 
-              ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400" 
-              : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              ? "bg-accent text-white shadow-sm" 
+              : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
           )}
           title="Settings"
         >
