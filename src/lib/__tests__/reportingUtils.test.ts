@@ -159,7 +159,7 @@ describe('reportingUtils', () => {
     expect(agg.monthlyIncome['2026-05']).toBe(3000);
   });
 
-  it('computes assets, liabilities, liquid net worth, and emergency runway', () => {
+  it('computes liquid net worth, illiquid net worth, and emergency runway', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
 
@@ -178,8 +178,6 @@ describe('reportingUtils', () => {
 
     const summary = calculateLiquiditySummary(txs, accounts, categories);
     // Checking = 9000, Credit Card = -3000 (both liquid => liquidNetWorth = 6000), Brokerage = 20000 (illiquid)
-    expect(summary.totalAssets).toBe(29000);
-    expect(summary.totalLiabilities).toBe(-3000);
     expect(summary.liquidNetWorth).toBe(6000);
     expect(summary.illiquidNetWorth).toBe(20000);
     // Trailing 12M full months expenses = 9000 => avg 750/mo => runway = 6000 / 750 = 8 months
@@ -194,19 +192,19 @@ describe('reportingUtils', () => {
       expect(scale.ticks).toEqual([0, 200000, 400000, 600000, 800000]);
     });
 
-    it('tightly bounds minimal negative liabilities instead of jumping to -200,000', () => {
+    it('tightly bounds minimal negative values instead of jumping to -200,000', () => {
       const scale = computeNetWorthYAxisScale(-1200, 600000);
       expect(scale.domain).toEqual([-2000, 600000]);
       expect(scale.ticks).toEqual([0, 200000, 400000, 600000]);
     });
 
-    it('includes a clean negative tick when liabilities are moderate', () => {
+    it('includes a clean negative tick when negative values are moderate', () => {
       const scale = computeNetWorthYAxisScale(-90000, 600000);
       expect(scale.domain).toEqual([-100000, 600000]);
       expect(scale.ticks).toEqual([-100000, 0, 200000, 400000, 600000]);
     });
 
-    it('uses a unified grid when liabilities are large relative to assets', () => {
+    it('uses a unified grid when negative values are large relative to positive values', () => {
       const scale = computeNetWorthYAxisScale(-250000, 400000);
       expect(scale.domain[0]).toBeLessThanOrEqual(-250000);
       expect(scale.domain[1]).toBeGreaterThanOrEqual(400000);

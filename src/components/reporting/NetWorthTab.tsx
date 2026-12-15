@@ -70,7 +70,6 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
       }
 
       let total = 0;
-      let liabilities = 0;
       let liquid = 0;
       let illiquid = 0;
 
@@ -78,28 +77,23 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
         const roundedBal = Math.round(rawBal * 100) / 100;
         const bal = Math.abs(roundedBal) < 0.01 ? 0 : roundedBal;
         total += bal;
-        if (bal >= 0) {
-          if (liquidAccountIds.has(accId)) {
-            liquid += bal;
-          } else {
-            illiquid += bal;
-          }
+        if (liquidAccountIds.has(accId)) {
+          liquid += bal;
         } else {
-          liabilities += bal;
+          illiquid += bal;
         }
       });
 
       return {
         date: format(month, 'MMM yyyy'),
         amount: Math.round(total * 100) / 100,
-        liabilities: Math.round(liabilities * 100) / 100,
         liquid: Math.round(liquid * 100) / 100,
         illiquid: Math.round(illiquid * 100) / 100,
       };
     });
   }, [transactions, accounts]);
 
-  const hasLiabilities = historyData.some(d => d.liabilities < -0.01 || d.amount < -0.01);
+  const hasNegativeValues = historyData.some(d => d.liquid < -0.01 || d.illiquid < -0.01 || d.amount < -0.01);
 
   const yAxisScale = useMemo(() => {
     if (historyData.length === 0) {
@@ -108,7 +102,7 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
     let minVal = 0;
     let maxVal = 0;
     historyData.forEach(d => {
-      minVal = Math.min(minVal, d.liabilities, d.amount);
+      minVal = Math.min(minVal, d.liquid, d.illiquid, d.amount);
       maxVal = Math.max(maxVal, d.liquid + d.illiquid, d.amount);
     });
     return computeNetWorthYAxisScale(minVal, maxVal);
@@ -148,7 +142,7 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
         ) : (
           <div className="h-[380px] w-full min-w-0">
             <ResponsiveContainer width="99%" height={380}>
-              <ComposedChart data={historyData}>
+              <ComposedChart data={historyData} stackOffset="sign">
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
                 <XAxis dataKey="date" stroke="#64748b" fontSize={12} />
                 <YAxis
@@ -165,7 +159,7 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
                     if (!active || !payload || payload.length === 0) return null;
                     const byKey = new Map(payload.map(entry => [String(entry.dataKey), entry]));
                     const netWorthEntry = byKey.get('amount');
-                    const breakdownEntries = (['liquid', 'illiquid', 'liabilities'] as const)
+                    const breakdownEntries = (['liquid', 'illiquid'] as const)
                       .map(k => byKey.get(k))
                       .filter((entry): entry is NonNullable<typeof entry> => entry != null);
 
@@ -197,12 +191,9 @@ export function NetWorthTab({ transactions, accounts, categories, metrics, forma
                   }}
                 />
                 <Legend />
-                {hasLiabilities && <ReferenceLine y={0} stroke="#64748b" strokeOpacity={0.4} />}
+                {hasNegativeValues && <ReferenceLine y={0} stroke="#64748b" strokeOpacity={0.4} />}
                 <Area type="monotone" dataKey="liquid" stackId="1" name="Liquid" stroke="#10b981" fill="#10b981" fillOpacity={0.25} baseValue={0} isAnimationActive={false} />
                 <Area type="monotone" dataKey="illiquid" stackId="1" name="Illiquid" stroke="#6366f1" fill="#6366f1" fillOpacity={0.25} baseValue={0} isAnimationActive={false} />
-                {hasLiabilities && (
-                  <Area type="monotone" dataKey="liabilities" name="Liabilities" stroke="#ef4444" fill="#ef4444" fillOpacity={0.2} baseValue={0} isAnimationActive={false} />
-                )}
                 <Line type="monotone" dataKey="amount" name="Net worth" stroke="#3b82f6" strokeWidth={2.5} dot={false} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>

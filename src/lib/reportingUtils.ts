@@ -266,8 +266,6 @@ export const calculateFinancialFreedomYears = (transactions: Transaction[], cate
 };
 
 export interface LiquiditySummary {
-  totalAssets: number;
-  totalLiabilities: number; // <= 0
   liquidNetWorth: number;
   illiquidNetWorth: number;
   avgMonthlyExpenses12M: number;
@@ -275,7 +273,7 @@ export interface LiquiditySummary {
 }
 
 /**
- * Computes Assets vs. Liabilities, Liquid vs. Illiquid Net Worth (using `Account.is_liquid`),
+ * Computes Liquid vs. Illiquid Net Worth (using `Account.is_liquid`)
  * and Emergency Fund Runway in months based on trailing 12 full months of expenses.
  */
 export function calculateLiquiditySummary(
@@ -295,15 +293,10 @@ export function calculateLiquiditySummary(
     }
   });
 
-  let totalAssets = 0;
-  let totalLiabilities = 0;
   let liquidNetWorth = 0;
   let illiquidNetWorth = 0;
 
   accountBalances.forEach((bal, accId) => {
-    if (bal >= 0) totalAssets += bal;
-    else totalLiabilities += bal;
-
     if (liquidAccountIds.has(accId)) {
       liquidNetWorth += bal;
     } else {
@@ -335,8 +328,6 @@ export function calculateLiquiditySummary(
     avgMonthlyExpenses12M > 0 ? Math.max(0, liquidNetWorth / avgMonthlyExpenses12M) : null;
 
   return {
-    totalAssets,
-    totalLiabilities,
     liquidNetWorth,
     illiquidNetWorth,
     avgMonthlyExpenses12M,
@@ -447,7 +438,7 @@ function ceilToNiceNumber(absValue: number): number {
 
 /**
  * Computes a clean Y-axis domain and tick values for the Net Worth chart.
- * Keeps minimal negative liabilities tightly bounded near 0 instead of expanding
+ * Keeps minimal negative values tightly bounded near 0 instead of expanding
  * the axis down by a full major positive tick step (e.g. -200,000).
  */
 export function computeNetWorthYAxisScale(
