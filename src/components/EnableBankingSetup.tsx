@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { getASPSPs, startAuthFlow, syncBankTransactions, type ASPSP } from '../services/enableBankingService';
+import { getASPSPs, startAuthFlow, syncAccountFromLatestTx, type ASPSP } from '../services/enableBankingService';
 import { Landmark, ArrowLeft, Loader2, AlertCircle, Check, Search, ChevronDown, RefreshCw } from 'lucide-react';
 import { db, type Account } from '../db';
 
@@ -23,7 +23,7 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
   const [searchTerm, setSearchTerm] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [waitingForAuth, setWaitingForAuth] = useState(false);
-  const [pendingBankAccounts, setPendingBankAccounts] = useState<{ aspsp: ASPSP; accounts: any[] } | null>(null);
+  const [pendingBankAccounts, setPendingBankAccounts] = useState<{ aspsp: ASPSP; accounts: any[]; validUntil?: string } | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const cleanupAuthRef = useRef<(() => void) | null>(null);
 
@@ -113,7 +113,7 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
     }
   }, [account, aspsps, selectedAspsp]);
 
-  const linkAndSyncBankAccount = async (aspsp: ASPSP, ba: any) => {
+  const linkAndSyncBankAccount = async (aspsp: ASPSP, ba: any, consentValidUntil?: string) => {
     try {
       setLoading(true);
       setError(null);
@@ -124,15 +124,11 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
           eb_account_id: ba.uid,
           eb_aspsp_name: aspsp.name,
           eb_aspsp_country: aspsp.country,
+          eb_consent_valid_until: consentValidUntil,
           updated_at: Date.now()
         });
 
-        const maxDaysAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-        const txs = await db.transactions.where('account_id').equals(accountId).sortBy('date');
-        const validTxs = txs.filter(t => typeof t.date === 'string' && t.date.match(/^\d{4}-\d{2}-\d{2}/));
-        const dateFrom = validTxs.length > 0 ? validTxs[validTxs.length - 1].date.substring(0, 10) : maxDaysAgo;
-
-        importedIds = await syncBankTransactions(accountId, ba.uid, dateFrom, sessionPassword);
+        importedIds = await syncAccountFromLatestTx(accountId, ba.uid, sessionPassword);
       }
 
       if (onImportComplete) {
@@ -196,6 +192,10 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
         try {
           const sessionData = await createSession(code, sessionPassword);
           const bankAccounts = sessionData.accounts || [];
+          const defaultValiditySeconds = aspsp.maximum_consent_validity ?? 90 * 24 * 60 * 60;
+          const consentValidUntil: string =
+            sessionData.access?.valid_until ||
+            new Date(Date.now() + defaultValiditySeconds * 1000).toISOString();
 
           if (bankAccounts.length === 0) {
             setError('No linked accounts returned by the bank. Please make sure you have linked at least one account in the EnableBanking portal (enablebanking.com) before connecting.');
@@ -204,12 +204,12 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
           }
 
           if (accountId && bankAccounts.length > 1) {
-            setPendingBankAccounts({ aspsp, accounts: bankAccounts });
+            setPendingBankAccounts({ aspsp, accounts: bankAccounts, validUntil: consentValidUntil });
             setLoading(false);
             return;
           }
 
-          await linkAndSyncBankAccount(aspsp, bankAccounts[0]);
+          await linkAndSyncBankAccount(aspsp, bankAccounts[0], consentValidUntil);
         } catch (e: any) {
           setError(e.message || 'Failed to exchange code for session');
           setLoading(false);
@@ -325,7 +325,7 @@ export function EnableBankingSetup({ onBack, onGoToSettings, sessionPassword, ac
                     key={ba.uid}
                     type="button"
                     disabled={loading}
-                    onClick={() => linkAndSyncBankAccount(pendingBankAccounts.aspsp, ba)}
+                    onClick={() => linkAndSyncBankAccount(pendingBankAccounts.aspsp, ba, pendingBankAccounts.validUntil)}
                     className="w-full p-4 text-left bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-900/20 border border-slate-200 dark:border-slate-700 hover:border-blue-500 rounded-xl transition-all flex items-center justify-between"
                   >
                     <div>

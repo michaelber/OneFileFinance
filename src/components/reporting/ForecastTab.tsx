@@ -1,9 +1,24 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { format, subMonths, addMonths } from 'date-fns';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  ComposedChart,
+  Bar,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ReferenceLine,
+} from 'recharts';
 import { cn } from '../../lib/utils';
 import { db } from '../../db';
-import { useAppSettings } from '../../context/SettingsContext';
+import { aggregateMonthlyByCategorySign, computeNetWorthYAxisScale } from '../../lib/reportingUtils';
+import { useAppSettings, type AppSettingsValues } from '../../context/SettingsContext';
 import { MetricCard, TooltipIcon } from './ReportingShared';
 import type { ForecastTabProps } from './types';
 
@@ -29,6 +44,56 @@ interface ForecastYearRow {
   months: ForecastMonthRow[];
 }
 
+interface ForecastParams {
+  horizonYears: number;
+  samplingPeriodMonths: number;
+  salaryGrowth: number;
+  inflation: number;
+  realEstateGrowth: number;
+  investmentReturn: number;
+  incomeJumpEnabled: boolean;
+  incomeJumpPercent: number;
+  incomeJumpMonthOffset: number;
+  expenseJumpEnabled: boolean;
+  expenseJumpPercent: number;
+  expenseJumpMonthOffset: number;
+  targetNetWorth: number;
+}
+
+const FORECAST_SETTING_KEYS: { field: keyof ForecastParams; key: string }[] = [
+  { field: 'horizonYears', key: 'forecast_horizonYears' },
+  { field: 'samplingPeriodMonths', key: 'forecast_samplingPeriodMonths' },
+  { field: 'salaryGrowth', key: 'forecast_salaryGrowth' },
+  { field: 'inflation', key: 'forecast_inflation' },
+  { field: 'realEstateGrowth', key: 'forecast_realEstateGrowth' },
+  { field: 'investmentReturn', key: 'forecast_investmentReturn' },
+  { field: 'incomeJumpEnabled', key: 'forecast_incomeJumpEnabled' },
+  { field: 'incomeJumpPercent', key: 'forecast_incomeJumpPercent' },
+  { field: 'incomeJumpMonthOffset', key: 'forecast_incomeJumpMonthOffset' },
+  { field: 'expenseJumpEnabled', key: 'forecast_expenseJumpEnabled' },
+  { field: 'expenseJumpPercent', key: 'forecast_expenseJumpPercent' },
+  { field: 'expenseJumpMonthOffset', key: 'forecast_expenseJumpMonthOffset' },
+  { field: 'targetNetWorth', key: 'forecast_targetNetWorth' },
+];
+
+function extractForecastParams(s: AppSettingsValues): ForecastParams {
+  return {
+    horizonYears: s.forecast_horizonYears,
+    samplingPeriodMonths: s.forecast_samplingPeriodMonths,
+    salaryGrowth: s.forecast_salaryGrowth,
+    inflation: s.forecast_inflation,
+    realEstateGrowth: s.forecast_realEstateGrowth,
+    investmentReturn: s.forecast_investmentReturn,
+    incomeJumpEnabled: s.forecast_incomeJumpEnabled,
+    incomeJumpPercent: s.forecast_incomeJumpPercent,
+    incomeJumpMonthOffset: s.forecast_incomeJumpMonthOffset,
+    expenseJumpEnabled: s.forecast_expenseJumpEnabled,
+    expenseJumpPercent: s.forecast_expenseJumpPercent,
+    expenseJumpMonthOffset: s.forecast_expenseJumpMonthOffset,
+    targetNetWorth: s.forecast_targetNetWorth,
+  };
+}
+
 export function ForecastTab({
   transactions,
   categories,
@@ -41,95 +106,11 @@ export function ForecastTab({
   const appSettings = useAppSettings();
   const hasUserModifiedRef = useRef(false);
 
-  const [horizonYears, setHorizonYears] = useState<number>(appSettings.forecast_horizonYears);
   const [expandedYears, setExpandedYears] = useState<Record<string, boolean>>({});
-  const [samplingPeriodMonths, setSamplingPeriodMonths] = useState<number>(appSettings.forecast_samplingPeriodMonths);
+  const [driversExpanded, setDriversExpanded] = useState(true);
+  const [params, setParams] = useState<ForecastParams>(() => extractForecastParams(appSettings));
 
-  const [salaryGrowth, setSalaryGrowth] = useState<number>(appSettings.forecast_salaryGrowth);
-  const [inflation, setInflation] = useState<number>(appSettings.forecast_inflation);
-  const [realEstateGrowth, setRealEstateGrowth] = useState<number>(appSettings.forecast_realEstateGrowth);
-  const [investmentReturn, setInvestmentReturn] = useState<number>(appSettings.forecast_investmentReturn);
-
-  const [incomeJumpEnabled, setIncomeJumpEnabled] = useState<boolean>(appSettings.forecast_incomeJumpEnabled);
-  const [incomeJumpPercent, setIncomeJumpPercent] = useState<number>(appSettings.forecast_incomeJumpPercent);
-  const [incomeJumpMonthOffset, setIncomeJumpMonthOffset] = useState<number>(appSettings.forecast_incomeJumpMonthOffset);
-
-  const [expenseJumpEnabled, setExpenseJumpEnabled] = useState<boolean>(appSettings.forecast_expenseJumpEnabled);
-  const [expenseJumpPercent, setExpenseJumpPercent] = useState<number>(appSettings.forecast_expenseJumpPercent);
-  const [expenseJumpMonthOffset, setExpenseJumpMonthOffset] = useState<number>(appSettings.forecast_expenseJumpMonthOffset);
-
-  // Sync from stored settings if they finish loading after initial mount, without dirtying DB
-  useEffect(() => {
-    if (!appSettings.isLoaded || hasUserModifiedRef.current) return;
-    setHorizonYears(appSettings.forecast_horizonYears);
-    setSamplingPeriodMonths(appSettings.forecast_samplingPeriodMonths);
-    setSalaryGrowth(appSettings.forecast_salaryGrowth);
-    setInflation(appSettings.forecast_inflation);
-    setRealEstateGrowth(appSettings.forecast_realEstateGrowth);
-    setInvestmentReturn(appSettings.forecast_investmentReturn);
-    setIncomeJumpEnabled(appSettings.forecast_incomeJumpEnabled);
-    setIncomeJumpPercent(appSettings.forecast_incomeJumpPercent);
-    setIncomeJumpMonthOffset(appSettings.forecast_incomeJumpMonthOffset);
-    setExpenseJumpEnabled(appSettings.forecast_expenseJumpEnabled);
-    setExpenseJumpPercent(appSettings.forecast_expenseJumpPercent);
-    setExpenseJumpMonthOffset(appSettings.forecast_expenseJumpMonthOffset);
-  }, [
-    appSettings.isLoaded,
-    appSettings.forecast_horizonYears,
-    appSettings.forecast_samplingPeriodMonths,
-    appSettings.forecast_salaryGrowth,
-    appSettings.forecast_inflation,
-    appSettings.forecast_realEstateGrowth,
-    appSettings.forecast_investmentReturn,
-    appSettings.forecast_incomeJumpEnabled,
-    appSettings.forecast_incomeJumpPercent,
-    appSettings.forecast_incomeJumpMonthOffset,
-    appSettings.forecast_expenseJumpEnabled,
-    appSettings.forecast_expenseJumpPercent,
-    appSettings.forecast_expenseJumpMonthOffset,
-  ]);
-
-  const markModifiedAndSet = <T,>(setter: React.Dispatch<React.SetStateAction<T>>, value: T) => {
-    hasUserModifiedRef.current = true;
-    setter(value);
-  };
-
-  // Persist forecast preferences only after explicit user interaction
-  useEffect(() => {
-    if (!hasUserModifiedRef.current) return;
-
-    const entries: [string, number | boolean][] = [
-      ['forecast_horizonYears', horizonYears],
-      ['forecast_samplingPeriodMonths', samplingPeriodMonths],
-      ['forecast_salaryGrowth', salaryGrowth],
-      ['forecast_inflation', inflation],
-      ['forecast_realEstateGrowth', realEstateGrowth],
-      ['forecast_investmentReturn', investmentReturn],
-      ['forecast_incomeJumpEnabled', incomeJumpEnabled],
-      ['forecast_incomeJumpPercent', incomeJumpPercent],
-      ['forecast_incomeJumpMonthOffset', incomeJumpMonthOffset],
-      ['forecast_expenseJumpEnabled', expenseJumpEnabled],
-      ['forecast_expenseJumpPercent', expenseJumpPercent],
-      ['forecast_expenseJumpMonthOffset', expenseJumpMonthOffset],
-    ];
-
-    const dirtyEntries = entries.filter(([key, val]) => {
-      const existing = appSettings.settings?.find(s => s.key === key);
-      return existing?.value !== val;
-    });
-
-    if (dirtyEntries.length === 0) return;
-
-    const timer = setTimeout(async () => {
-      await db.transaction('rw', db.settings, async () => {
-        for (const [key, value] of dirtyEntries) {
-          await db.settings.put({ key, value, updated_at: Date.now() });
-        }
-      });
-    }, 400);
-
-    return () => clearTimeout(timer);
-  }, [
+  const {
     horizonYears,
     samplingPeriodMonths,
     salaryGrowth,
@@ -142,8 +123,37 @@ export function ForecastTab({
     expenseJumpEnabled,
     expenseJumpPercent,
     expenseJumpMonthOffset,
-    appSettings.settings,
-  ]);
+    targetNetWorth,
+  } = params;
+
+  // Sync from stored settings if they finish loading after initial mount, without dirtying DB
+  useEffect(() => {
+    if (!appSettings.isLoaded || hasUserModifiedRef.current) return;
+    setParams(extractForecastParams(appSettings));
+  }, [appSettings]);
+
+  const updateParam = <K extends keyof ForecastParams>(field: K, value: ForecastParams[K]) => {
+    hasUserModifiedRef.current = true;
+    setParams(prev => ({ ...prev, [field]: value }));
+  };
+
+  // Persist forecast preferences only after explicit user interaction
+  useEffect(() => {
+    if (!hasUserModifiedRef.current) return;
+
+    const dirtyEntries = FORECAST_SETTING_KEYS.filter(({ field, key }) => {
+      const existing = appSettings.settings?.find(s => s.key === key);
+      return existing?.value !== params[field];
+    }).map(({ field, key }) => ({ key, value: params[field], updated_at: Date.now() }));
+
+    if (dirtyEntries.length === 0) return;
+
+    const timer = setTimeout(async () => {
+      await db.settings.bulkPut(dirtyEntries);
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [params, appSettings.settings]);
 
   const toggleYear = (index: string) => {
     setExpandedYears(prev => ({ ...prev, [index]: !prev[index] }));
@@ -153,42 +163,17 @@ export function ForecastTab({
     if (!transactions || transactions.length === 0) return null;
 
     const today = new Date();
-    const todayStr = format(today, 'yyyy-MM-dd');
     const currentMonthStr = format(today, 'yyyy-MM');
 
-    const excludedFromForecastCatIds = new Set(
-      categories
-        ?.filter(c => c.icon !== undefined && ['OpeningBalance', 'SeverancePay', 'CapitalGains'].includes(c.icon))
-        .map(c => c.id)
-        .filter((id): id is number => id !== undefined) || []
+    const { monthlyIncome, monthlyExpenses } = aggregateMonthlyByCategorySign(
+      transactions,
+      categories,
+      true,
+      ['OpeningBalance', 'CapitalGains', 'SeverancePay']
     );
-
-    const monthlyIncome: Record<string, number> = {};
-    const monthlyExpenses: Record<string, number> = {};
     const initialBalances: Record<number, number> = {};
-    const monthlyCategoryTotals: Record<string, Record<string, number>> = {};
-
     transactions.forEach(t => {
       initialBalances[t.account_id] = (initialBalances[t.account_id] || 0) + (t.amount || 0);
-
-      if (t.date > todayStr) return;
-      if (t.category_id && excludedFromForecastCatIds.has(t.category_id)) return;
-
-      const monthKey = t.date.substring(0, 7);
-      const catId = t.category_id !== undefined ? String(t.category_id) : 'unassigned';
-
-      if (!monthlyCategoryTotals[monthKey]) monthlyCategoryTotals[monthKey] = {};
-      monthlyCategoryTotals[monthKey][catId] = (monthlyCategoryTotals[monthKey][catId] || 0) + t.amount;
-    });
-
-    Object.entries(monthlyCategoryTotals).forEach(([monthKey, cats]) => {
-      Object.values(cats).forEach(amount => {
-        if (amount > 0) {
-          monthlyIncome[monthKey] = (monthlyIncome[monthKey] || 0) + amount;
-        } else if (amount < 0) {
-          monthlyExpenses[monthKey] = (monthlyExpenses[monthKey] || 0) + Math.abs(amount);
-        }
-      });
     });
 
     let initialRealEstate = 0;
@@ -248,6 +233,10 @@ export function ForecastTab({
     let actualAverageExpenses = 0;
     let actualAverageSavings = 0;
     let totalMonthsSimulated = 0;
+    let targetReached: { monthName: string; years: number } | null =
+      targetNetWorth > 0 && initialRealEstate + initialInvestments + initialCashAndOther >= targetNetWorth
+        ? { monthName: format(today, 'MMM yyyy'), years: 0 }
+        : null;
 
     for (let i = 1; i <= totalMonthsCount; i++) {
       targetDate = addMonths(today, i);
@@ -298,6 +287,13 @@ export function ForecastTab({
 
       const currentNW = realEstateBalance + investmentBalance + cashBalance;
 
+      if (targetNetWorth > 0 && !targetReached && currentNW >= targetNetWorth) {
+        targetReached = {
+          monthName: format(targetDate, 'MMM yyyy'),
+          years: i / 12,
+        };
+      }
+
       yearlyData[yearStr].totalIncome += activeIncomeMonth;
       yearlyData[yearStr].totalExpenses += activeExpenseMonth;
       yearlyData[yearStr].totalSavings += monthlySavings;
@@ -328,10 +324,25 @@ export function ForecastTab({
     const hasInvestmentReturns = yearlyTableData.some(r => Math.abs(r.totalInvestmentReturn) > 0.01);
     const hasRealEstateReturns = yearlyTableData.some(r => Math.abs(r.totalRealEstateReturn) > 0.01);
 
+    let nwMin = 0;
+    let nwMax = 0;
+    let cfMin = 0;
+    let cfMax = 0;
+    yearlyTableData.forEach(r => {
+      nwMin = Math.min(nwMin, r.endNetWorth);
+      nwMax = Math.max(nwMax, r.endNetWorth);
+      cfMin = Math.min(cfMin, r.totalSavings);
+      cfMax = Math.max(cfMax, r.totalIncome, r.totalExpenses, r.totalSavings);
+    });
+
     return {
       yearlyTableData,
       hasInvestmentReturns,
       hasRealEstateReturns,
+      netWorthYAxisScale: computeNetWorthYAxisScale(nwMin, nwMax),
+      cashFlowYAxisScale: computeNetWorthYAxisScale(cfMin, cfMax),
+      cashFlowHasNegative: cfMin < -0.01,
+      targetReached,
       avgMonthlyIncome: totalMonthsSimulated > 0 ? actualAverageIncome / totalMonthsSimulated : 0,
       avgMonthlyExpenses: totalMonthsSimulated > 0 ? actualAverageExpenses / totalMonthsSimulated : 0,
       avgMonthlySavings: totalMonthsSimulated > 0 ? actualAverageSavings / totalMonthsSimulated : 0,
@@ -352,6 +363,7 @@ export function ForecastTab({
     expenseJumpEnabled,
     expenseJumpPercent,
     expenseJumpMonthOffset,
+    targetNetWorth,
     accounts,
     accountTypes,
   ]);
@@ -364,194 +376,330 @@ export function ForecastTab({
     );
   }
 
+  const collapsedSummaryParts = [
+    `Horizon: ${horizonYears} ${horizonYears === 1 ? 'yr' : 'yrs'}`,
+    `Sampling: ${samplingPeriodMonths} mo`,
+    `Salary Growth: ${salaryGrowth}%/yr`,
+    `Inflation: ${inflation}%/yr`,
+    `Real Estate: ${realEstateGrowth}%/yr`,
+    `Investments: ${investmentReturn}%/yr`,
+    ...(incomeJumpEnabled
+      ? [`Income Jump: ${incomeJumpPercent > 0 ? '+' : ''}${incomeJumpPercent}% in ${incomeJumpMonthOffset} months from now`]
+      : []),
+    ...(expenseJumpEnabled
+      ? [`Expense Jump: ${expenseJumpPercent > 0 ? '+' : ''}${expenseJumpPercent}% in ${expenseJumpMonthOffset} months from now`]
+      : []),
+    ...(targetNetWorth > 0 ? [`Target: ${formatRoundedAmount(targetNetWorth)}`] : []),
+  ];
+
   return (
-    <div className="space-y-8 animate-fade-in">
+    <div className="space-y-6 animate-fade-in">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-        <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 rounded-t-xl">
-          <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Scenario Drivers</h3>
-        </div>
-        <div className="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-6">
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Horizon (Years)
-              <TooltipIcon text="The number of years to forecast into the future." />
-            </label>
+        <button
+          type="button"
+          onClick={() => setDriversExpanded(prev => !prev)}
+          aria-expanded={driversExpanded}
+          className={cn(
+            'w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-4 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/80 transition-colors cursor-pointer',
+            driversExpanded ? 'border-b border-slate-200 dark:border-slate-800 rounded-t-xl' : 'rounded-xl'
+          )}
+        >
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-500">1</span>
-              <input
-                type="range"
-                min="1"
-                max="30"
-                step="1"
-                value={horizonYears}
-                onChange={(e) => markModifiedAndSet(setHorizonYears, parseInt(e.target.value, 10))}
-                className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-              />
-              <span className="text-sm font-semibold w-6 text-right">{horizonYears}</span>
+              {driversExpanded ? (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">Scenario Drivers</h3>
             </div>
+            {!driversExpanded && (
+              <p className="mt-1 pl-6 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                {collapsedSummaryParts.join(' · ')}
+              </p>
+            )}
           </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Sampling (Months)
-              <TooltipIcon text="Determines how many previous months are averaged to calculate the base monthly income and expenses for the forecast." />
-            </label>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-500">1</span>
-              <input
-                type="range"
-                min="1"
-                max="60"
-                step="1"
-                value={samplingPeriodMonths}
-                onChange={(e) => markModifiedAndSet(setSamplingPeriodMonths, parseInt(e.target.value, 10))}
-                className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-              />
-              <span className="text-sm font-semibold w-6 text-right">{samplingPeriodMonths}</span>
-            </div>
-          </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Salary Growth (%/yr)
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              value={salaryGrowth}
-              onChange={(e) => markModifiedAndSet(setSalaryGrowth, parseFloat(e.target.value) || 0)}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
-            />
-          </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Inflation/Expenses (%/yr)
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              value={inflation}
-              onChange={(e) => markModifiedAndSet(setInflation, parseFloat(e.target.value) || 0)}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
-            />
-          </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Real Estate Return (%/yr)
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              value={realEstateGrowth}
-              onChange={(e) => markModifiedAndSet(setRealEstateGrowth, parseFloat(e.target.value) || 0)}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
-            />
-          </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Investments Return (%/yr)
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              value={investmentReturn}
-              onChange={(e) => markModifiedAndSet(setInvestmentReturn, parseFloat(e.target.value) || 0)}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
-            />
-          </div>
-        </div>
+        </button>
 
-        <div className="p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-900/30">
-          <label className="flex items-center gap-2 cursor-pointer mb-4">
-            <input
-              type="checkbox"
-              checked={incomeJumpEnabled}
-              onChange={(e) => markModifiedAndSet(setIncomeJumpEnabled, e.target.checked)}
-              className="rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
-            />
-            <span className="font-medium text-sm text-slate-900 dark:text-slate-100">Simulate Income Jump</span>
-          </label>
-
-          {incomeJumpEnabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pl-6 border-l-2 border-blue-500 dark:border-blue-500/50 ml-1 mb-6">
+        {driversExpanded && (
+          <>
+            <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Income Jump Percentage (%)</label>
+                <label className="flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Horizon (yrs)
+                  <TooltipIcon text="The number of years to forecast into the future." />
+                </label>
                 <div className="flex items-center gap-2">
                   <input
                     type="range"
-                    min="-100"
-                    max="300"
-                    step="5"
-                    value={incomeJumpPercent}
-                    onChange={(e) => markModifiedAndSet(setIncomeJumpPercent, parseInt(e.target.value, 10))}
-                    className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                    min="1"
+                    max="30"
+                    step="1"
+                    value={horizonYears}
+                    onChange={(e) => updateParam('horizonYears', parseInt(e.target.value, 10))}
+                    className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                   />
-                  <span className="text-sm font-semibold w-12 text-right">
-                    {incomeJumpPercent > 0 ? '+' : ''}
-                    {incomeJumpPercent}%
-                  </span>
+                  <span className="text-xs font-semibold w-7 text-right">{horizonYears}y</span>
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Months until jump occurs</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={incomeJumpMonthOffset}
-                  onChange={(e) => markModifiedAndSet(setIncomeJumpMonthOffset, parseInt(e.target.value, 10) || 0)}
-                  className="w-full sm:w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
-                />
-              </div>
-            </div>
-          )}
-
-          <label className="flex items-center gap-2 cursor-pointer mb-4">
-            <input
-              type="checkbox"
-              checked={expenseJumpEnabled}
-              onChange={(e) => markModifiedAndSet(setExpenseJumpEnabled, e.target.checked)}
-              className="rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
-            />
-            <span className="font-medium text-sm text-slate-900 dark:text-slate-100">Simulate Expense Jump</span>
-          </label>
-
-          {expenseJumpEnabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pl-6 border-l-2 border-blue-500 dark:border-blue-500/50 ml-1">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Expense Jump Percentage (%)</label>
+                <label className="flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Sampling (mo)
+                  <TooltipIcon text="Determines how many previous months are averaged to calculate the base monthly income and expenses for the forecast." />
+                </label>
                 <div className="flex items-center gap-2">
                   <input
                     type="range"
-                    min="-100"
-                    max="300"
-                    step="5"
-                    value={expenseJumpPercent}
-                    onChange={(e) => markModifiedAndSet(setExpenseJumpPercent, parseInt(e.target.value, 10))}
-                    className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                    min="1"
+                    max="60"
+                    step="1"
+                    value={samplingPeriodMonths}
+                    onChange={(e) => updateParam('samplingPeriodMonths', parseInt(e.target.value, 10))}
+                    className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                   />
-                  <span className="text-sm font-semibold w-12 text-right">
-                    {expenseJumpPercent > 0 ? '+' : ''}
-                    {expenseJumpPercent}%
-                  </span>
+                  <span className="text-xs font-semibold w-7 text-right">{samplingPeriodMonths}m</span>
                 </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Months until jump occurs</label>
+              {[
+                { label: 'Salary Growth (%/yr)', field: 'salaryGrowth' as const, value: salaryGrowth },
+                { label: 'Inflation (%/yr)', field: 'inflation' as const, value: inflation },
+                { label: 'Real Estate (%/yr)', field: 'realEstateGrowth' as const, value: realEstateGrowth },
+                { label: 'Investments (%/yr)', field: 'investmentReturn' as const, value: investmentReturn },
+              ].map(({ label, field, value }) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={value}
+                    onChange={(e) => updateParam(field, parseFloat(e.target.value) || 0)}
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-900/30 flex flex-col lg:flex-row gap-5 lg:gap-8 items-stretch rounded-b-xl">
+              <div className="w-full sm:w-36 shrink-0">
+                <label className="flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Target Net Worth
+                  <TooltipIcon text="Optional net worth goal to plot as a Target milestone on the projection chart." />
+                </label>
                 <input
                   type="number"
                   min="0"
-                  value={expenseJumpMonthOffset}
-                  onChange={(e) => markModifiedAndSet(setExpenseJumpMonthOffset, parseInt(e.target.value, 10) || 0)}
-                  className="w-full sm:w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
+                  step="10000"
+                  placeholder="e.g. 500000"
+                  value={targetNetWorth || ''}
+                  onChange={(e) => updateParam('targetNetWorth', Math.max(0, parseFloat(e.target.value) || 0))}
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1 outline-none focus:ring-2 focus:ring-blue-500/50 text-sm"
                 />
               </div>
+
+              <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-2 gap-5 md:gap-8 items-stretch lg:pl-8 lg:border-l lg:border-slate-200 dark:lg:border-slate-800">
+                {[
+                  {
+                    label: 'Simulate Income Jump',
+                    enabledField: 'incomeJumpEnabled' as const,
+                    enabled: incomeJumpEnabled,
+                    percentField: 'incomeJumpPercent' as const,
+                    percent: incomeJumpPercent,
+                    monthField: 'incomeJumpMonthOffset' as const,
+                    monthOffset: incomeJumpMonthOffset,
+                  },
+                  {
+                    label: 'Simulate Expense Jump',
+                    enabledField: 'expenseJumpEnabled' as const,
+                    enabled: expenseJumpEnabled,
+                    percentField: 'expenseJumpPercent' as const,
+                    percent: expenseJumpPercent,
+                    monthField: 'expenseJumpMonthOffset' as const,
+                    monthOffset: expenseJumpMonthOffset,
+                  },
+                ].map((jump, idx) => (
+                  <div
+                    key={jump.enabledField}
+                    className={cn(
+                      'min-w-0',
+                      idx > 0 && 'md:pl-8 md:border-l md:border-slate-200 dark:md:border-slate-800'
+                    )}
+                  >
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={jump.enabled}
+                        onChange={(e) => updateParam(jump.enabledField, e.target.checked)}
+                        className="rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
+                      />
+                      <span className="font-medium text-xs text-slate-900 dark:text-slate-100">{jump.label}</span>
+                    </label>
+                    {jump.enabled && (
+                      <div className="mt-2 pl-3 border-l-2 border-blue-500 dark:border-blue-500/50 flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                        <div className="flex items-center gap-2 flex-1 min-w-[130px] max-w-[230px]">
+                          <input
+                            type="range"
+                            min="-100"
+                            max="300"
+                            step="5"
+                            value={jump.percent}
+                            onChange={(e) => updateParam(jump.percentField, parseInt(e.target.value, 10))}
+                            className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                          />
+                          <span className="text-xs font-semibold w-10 text-right shrink-0">
+                            {jump.percent > 0 ? '+' : ''}
+                            {jump.percent}%
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap text-xs text-slate-600 dark:text-slate-400">
+                          <span>in</span>
+                          <input
+                            type="number"
+                            min="0"
+                            value={jump.monthOffset}
+                            onChange={(e) => updateParam(jump.monthField, parseInt(e.target.value, 10) || 0)}
+                            className="w-14 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/50 text-xs text-slate-900 dark:text-slate-100"
+                          />
+                          <span>months from now</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className={cn('grid grid-cols-1 gap-4', targetNetWorth > 0 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3')}>
         <MetricCard title="Avg Projected Monthly Income" value={formatRoundedAmount(forecastData.avgMonthlyIncome)} />
         <MetricCard title="Avg Projected Monthly Expense" value={formatRoundedAmount(forecastData.avgMonthlyExpenses)} />
         <MetricCard title="Avg Projected Monthly Savings" value={formatRoundedAmount(forecastData.avgMonthlySavings)} />
+        {targetNetWorth > 0 && (
+          <MetricCard
+            title="Target Milestone"
+            value={
+              forecastData.targetReached
+                ? forecastData.targetReached.years === 0
+                  ? 'Already Reached'
+                  : `${forecastData.targetReached.monthName} (${forecastData.targetReached.years.toFixed(1)} yrs)`
+                : `Not reached in ${horizonYears} yrs`
+            }
+            tooltip={`Projected time to reach Target Net Worth of ${formatRoundedAmount(targetNetWorth)}.`}
+          />
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white dark:bg-slate-900 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <h3 className="text-lg font-semibold mb-1 text-slate-900 dark:text-slate-100">End of Year Net Worth</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+            Projected net worth at each year-end
+          </p>
+          <div className="h-[340px] w-full min-w-0">
+            <ResponsiveContainer width="99%" height={340}>
+              <AreaChart data={forecastData.yearlyTableData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
+                <XAxis dataKey="yearLabel" stroke="#64748b" fontSize={12} />
+                <YAxis
+                  width="auto"
+                  domain={forecastData.netWorthYAxisScale.domain}
+                  ticks={forecastData.netWorthYAxisScale.ticks}
+                  niceTicks="none"
+                  stroke="#64748b"
+                  fontSize={12}
+                  tickFormatter={(val: number) => formatRoundedAmount(val)}
+                />
+                <Tooltip
+                  formatter={(value) => formatRoundedAmount(Number(value ?? 0))}
+                  contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc', borderRadius: '0.5rem' }}
+                  itemStyle={{ color: '#f8fafc' }}
+                />
+                <Legend />
+                <Area
+                  type="monotone"
+                  dataKey="endNetWorth"
+                  name="End of Year Net Worth"
+                  stroke="#3b82f6"
+                  fill="#3b82f6"
+                  fillOpacity={0.2}
+                  strokeWidth={2}
+                  baseValue={0}
+                  isAnimationActive={false}
+                />
+                {targetNetWorth > 0 && (
+                  <ReferenceLine
+                    y={targetNetWorth}
+                    stroke="#f59e0b"
+                    strokeDasharray="4 4"
+                    strokeWidth={2}
+                    label={{ value: `Target: ${formatRoundedAmount(targetNetWorth)}`, position: 'insideTopRight', fill: '#f59e0b', fontSize: 12 }}
+                  />
+                )}
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <h3 className="text-lg font-semibold mb-1 text-slate-900 dark:text-slate-100">Annual Cash Flow Projection</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+            Projected yearly income, expenses, and net savings
+          </p>
+          <div className="h-[340px] w-full min-w-0">
+            <ResponsiveContainer width="99%" height={340}>
+              <ComposedChart data={forecastData.yearlyTableData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
+                <XAxis dataKey="yearLabel" stroke="#64748b" fontSize={12} />
+                <YAxis
+                  width="auto"
+                  domain={forecastData.cashFlowYAxisScale.domain}
+                  ticks={forecastData.cashFlowYAxisScale.ticks}
+                  niceTicks="none"
+                  stroke="#64748b"
+                  fontSize={12}
+                  tickFormatter={(val: number) => formatRoundedAmount(val)}
+                />
+                {forecastData.cashFlowHasNegative && <ReferenceLine y={0} stroke="#64748b" strokeOpacity={0.4} />}
+                <Tooltip
+                  formatter={(value) => formatRoundedAmount(Number(value ?? 0))}
+                  contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc', borderRadius: '0.5rem' }}
+                  itemStyle={{ color: '#f8fafc' }}
+                />
+                <Legend />
+                <Bar
+                  dataKey="totalSavings"
+                  name="Proj. Net Savings"
+                  fill="#3b82f6"
+                  fillOpacity={0.75}
+                  maxBarSize={28}
+                  radius={[3, 3, 0, 0]}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="totalIncome"
+                  name="Proj. Income"
+                  stroke="#10b981"
+                  strokeWidth={2.5}
+                  dot={forecastData.yearlyTableData.length <= 15 ? { r: 2.5 } : false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="totalExpenses"
+                  name="Proj. Expenses"
+                  stroke="#ef4444"
+                  strokeWidth={2.5}
+                  dot={forecastData.yearlyTableData.length <= 15 ? { r: 2.5 } : false}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
       </div>
 
       <div className="bg-white dark:bg-slate-900 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">

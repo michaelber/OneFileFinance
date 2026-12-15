@@ -32,6 +32,7 @@ export interface AppSettingsValues {
   forecast_expenseJumpEnabled: boolean;
   forecast_expenseJumpPercent: number;
   forecast_expenseJumpMonthOffset: number;
+  forecast_targetNetWorth: number;
   getSetting: <T>(key: string, defaultValue: T) => T;
   updateSetting: (key: string, value: unknown) => Promise<void>;
 }
@@ -65,6 +66,7 @@ const DEFAULT_CONTEXT_VALUE: AppSettingsValues = {
   forecast_expenseJumpEnabled: false,
   forecast_expenseJumpPercent: 0,
   forecast_expenseJumpMonthOffset: 12,
+  forecast_targetNetWorth: 0,
   getSetting: <T,>(_key: string, defaultValue: T) => defaultValue,
   updateSetting: async (key: string, value: unknown) => {
     await db.settings.put({ key, value, updated_at: Date.now() });
@@ -130,6 +132,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       forecast_expenseJumpEnabled: getSetting('forecast_expenseJumpEnabled', false),
       forecast_expenseJumpPercent: getSetting('forecast_expenseJumpPercent', 0),
       forecast_expenseJumpMonthOffset: getSetting('forecast_expenseJumpMonthOffset', 12),
+      forecast_targetNetWorth: getSetting('forecast_targetNetWorth', 0),
       getSetting,
       updateSetting,
     };

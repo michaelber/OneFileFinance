@@ -1,8 +1,10 @@
 import React from 'react';
-import { Trash2, Search, AlertCircle, Landmark, ArrowLeft, X } from 'lucide-react';
+import { format, parseISO, isValid } from 'date-fns';
+import { Trash2, Search, AlertCircle, Landmark, ArrowLeft, X, XCircle } from 'lucide-react';
 import type { Account, Category } from '../../db';
 import { cn } from '../../lib/utils';
 import { ICON_MAP } from '../../constants';
+import { isTauriEnv } from '../../lib/databaseSession';
 import { TypeAheadSelect } from '../grid/GridInputs';
 
 export interface TransactionToolbarProps {
@@ -17,6 +19,8 @@ export interface TransactionToolbarProps {
   onBackToReport?: () => void;
   filteredCount: number;
   accountId?: number;
+  accountBalance: number;
+  isAccountBalanceReady?: boolean;
   onSyncBankClick?: () => void;
   showUncategorizedOnly: boolean;
   onToggleUncategorized: () => void;
@@ -26,6 +30,17 @@ export interface TransactionToolbarProps {
   errorNotification: string | null;
   categories?: Category[];
   accounts?: Account[];
+}
+
+function formatConsentExpiry(isoDate?: string): string | null {
+  if (!isoDate) return null;
+  const parsed = parseISO(isoDate);
+  if (!isValid(parsed)) return null;
+  const daysLeft = Math.ceil((parsed.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const formatted = format(parsed, 'dd.MM.yyyy');
+  if (daysLeft < 0) return `consent expired on ${formatted}`;
+  if (daysLeft === 0) return `consent expires today (${formatted})`;
+  return `consent expires ${formatted} (${daysLeft}d left)`;
 }
 
 export function TransactionToolbar({
@@ -40,6 +55,8 @@ export function TransactionToolbar({
   onBackToReport,
   filteredCount,
   accountId,
+  accountBalance,
+  isAccountBalanceReady = true,
   onSyncBankClick,
   showUncategorizedOnly,
   onToggleUncategorized,
@@ -50,7 +67,46 @@ export function TransactionToolbar({
   categories,
   accounts,
 }: TransactionToolbarProps) {
-  const isTauri = Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+  const isTauri = isTauriEnv();
+
+  const currentAccount = accountId !== undefined ? accounts?.find(a => a.id === accountId) : undefined;
+  const linkedAccounts = accounts?.filter(a => !a.is_archived && Boolean(a.eb_account_id)) || [];
+
+  const syncTooltip = React.useMemo(() => {
+    if (accountId !== undefined) {
+      if (!currentAccount?.eb_account_id) {
+        return 'Connect & sync with your Bank';
+      }
+      const expiry = formatConsentExpiry(currentAccount.eb_consent_valid_until);
+      return expiry ? `Sync with your Bank (${expiry})` : 'Sync with your Bank';
+    }
+    const details = linkedAccounts
+      .map(a => {
+        const exp = formatConsentExpiry(a.eb_consent_valid_until);
+        return exp ? `${a.name}: ${exp}` : null;
+      })
+      .filter((d): d is string => d !== null);
+
+    return details.length > 0
+      ? `Sync All Linked Banks (${details.join(' | ')})`
+      : 'Sync All Linked Banks';
+  }, [accountId, currentAccount, linkedAccounts]);
+
+  const bankMismatchTooltip = React.useMemo(() => {
+    if (
+      !isAccountBalanceReady ||
+      accountId === undefined ||
+      !currentAccount?.eb_account_id ||
+      currentAccount.eb_balance === undefined
+    ) {
+      return null;
+    }
+    const diff = Math.round((accountBalance - currentAccount.eb_balance) * 100) / 100;
+    if (Math.abs(diff) < 0.01) {
+      return null;
+    }
+    return `Differs from bank balance by ${diff > 0 ? '+' : ''}${formatCurrency(diff)} (Bank: ${formatCurrency(currentAccount.eb_balance)}, Ledger: ${formatCurrency(accountBalance)})`;
+  }, [isAccountBalanceReady, accountId, currentAccount, accountBalance, formatCurrency]);
 
   return (
     <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/50 transition-colors duration-300 relative">
@@ -120,7 +176,7 @@ export function TransactionToolbar({
               <input
                 ref={searchInputRef}
                 type="text"
-                placeholder="Search transactions... ( / or Ctrl+F )"
+                placeholder="Search transactions..."
                 className="pl-10 pr-8 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-56 sm:w-64 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
@@ -152,20 +208,20 @@ export function TransactionToolbar({
           </div>
 
           <div className="flex items-center ml-auto flex-wrap gap-y-2">
-            {accountId && isTauri && (
+            {isTauri && onSyncBankClick && (
               <div className="flex items-center justify-end pr-2">
                 <button
                   onClick={onSyncBankClick}
                   className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 dark:text-blue-400 dark:bg-blue-900/20 dark:hover:bg-blue-900/40 rounded-lg transition-colors border border-blue-100 dark:border-blue-800/50 whitespace-nowrap"
-                  title="Sync with your Bank"
+                  title={syncTooltip}
                 >
                   <Landmark className="w-4 h-4" />
-                  Sync Bank
+                  {accountId !== undefined ? 'Sync Bank' : 'Sync All Banks'}
                 </button>
               </div>
             )}
 
-            <div className="w-32 shrink-0 flex flex-col items-end px-4">
+            <div className="min-w-[8rem] shrink-0 flex flex-col items-end px-4">
               <span
                 className={cn(
                   "text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1",
@@ -175,14 +231,25 @@ export function TransactionToolbar({
               >
                 Balance
               </span>
-              <span
-                className={cn(
-                  "text-lg font-bold leading-none whitespace-nowrap",
-                  displayedBalance < 0 ? "text-rose-600" : displayedBalance > 0 ? "text-emerald-600" : "text-slate-900 dark:text-slate-100"
+              <div className="flex items-center gap-1.5">
+                {bankMismatchTooltip && (
+                  <span
+                    title={bankMismatchTooltip}
+                    aria-label={bankMismatchTooltip}
+                    className="inline-flex shrink-0 cursor-help"
+                  >
+                    <XCircle className="w-4 h-4 text-rose-500" />
+                  </span>
                 )}
-              >
-                {formatCurrency(displayedBalance)}
-              </span>
+                <span
+                  className={cn(
+                    "text-lg font-bold leading-none whitespace-nowrap",
+                    displayedBalance < 0 ? "text-rose-600" : displayedBalance > 0 ? "text-emerald-600" : "text-slate-900 dark:text-slate-100"
+                  )}
+                >
+                  {formatCurrency(displayedBalance)}
+                </span>
+              </div>
             </div>
 
             <div className={cn("flex flex-col items-start px-4 lg:w-56", uncategorizedCount === 0 && "hidden lg:flex")}>

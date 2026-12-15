@@ -5,6 +5,7 @@ import { differenceInDays, parseISO } from 'date-fns';
 import { categorizeDescription } from '../lib/categorization';
 
 export const API_ORIGIN = "https://api.enablebanking.com";
+export const DEFAULT_BANK_SYNC_LOOKBACK_DAYS = 180;
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 
 export async function getEnableBankingCredentials(sessionPassword?: string | null) {
@@ -172,6 +173,58 @@ export async function getTransactions(
   return fetchWithAuth(url, { headers }, sessionPassword);
 }
 
+export interface EnableBankingBalance {
+  balance_amount?: {
+    amount?: string;
+    currency?: string;
+  };
+  balance_type?: string;
+}
+
+export async function getAccountBalances(
+  accountId: string,
+  sessionPassword?: string | null
+): Promise<{ balances?: EnableBankingBalance[] }> {
+  const headers = {
+    'psu-ip-address': '127.0.0.1',
+    'psu-user-agent': navigator.userAgent || 'OneFileFinance',
+  };
+
+  return fetchWithAuth(`/accounts/${accountId}/balances`, { headers }, sessionPassword);
+}
+
+const PREFERRED_BALANCE_TYPES = ['CLBD', 'ITBD', 'ITAV', 'OPBD', 'XPCD'];
+
+/**
+ * Extracts a numeric balance from EnableBanking's `balances` array,
+ * preferring Closing Booked (`CLBD`) or Interim Available/Booked (`ITBD`/`ITAV`).
+ */
+export function extractPreferredBalance(balances?: EnableBankingBalance[]): number | undefined {
+  if (!Array.isArray(balances) || balances.length === 0) return undefined;
+
+  const parseBal = (b: EnableBankingBalance): number | undefined => {
+    const raw = b.balance_amount?.amount;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const num = parseFloat(raw);
+    return Number.isFinite(num) ? num : undefined;
+  };
+
+  for (const preferredType of PREFERRED_BALANCE_TYPES) {
+    const match = balances.find(b => b.balance_type === preferredType);
+    if (match) {
+      const val = parseBal(match);
+      if (val !== undefined) return val;
+    }
+  }
+
+  for (const b of balances) {
+    const val = parseBal(b);
+    if (val !== undefined) return val;
+  }
+
+  return undefined;
+}
+
 export interface AnalyzedTransaction {
   status: 'WOULD_INSERT' | 'DUPLICATE';
   duplicateReason?: string;
@@ -328,4 +381,83 @@ export async function syncBankTransactions(
   });
 
   return importedIds;
+}
+
+/**
+ * Determines the `date_from` query parameter from the account's latest valid transaction date,
+ * falling back to `fallbackDays` ago (default 180 days).
+ */
+export async function getBankSyncStartDate(
+  accountId: number,
+  fallbackDays: number = DEFAULT_BANK_SYNC_LOOKBACK_DAYS
+): Promise<string> {
+  const fallbackDate = new Date(Date.now() - fallbackDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const txs = await db.transactions.where('account_id').equals(accountId).sortBy('date');
+  const validTxs = txs.filter(t => typeof t.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.date));
+  return validTxs.length > 0 ? validTxs[validTxs.length - 1].date.substring(0, 10) : fallbackDate;
+}
+
+/**
+ * Syncs a linked bank account starting from its latest booked transaction date
+ * (or `DEFAULT_BANK_SYNC_LOOKBACK_DAYS` ago if empty), fetches the bank balance if available,
+ * and records `eb_last_synced_at` / `eb_balance`.
+ */
+export async function syncAccountFromLatestTx(
+  accountId: number,
+  ebAccountUid: string,
+  sessionPassword?: string | null
+): Promise<number[]> {
+  const dateFrom = await getBankSyncStartDate(accountId);
+  const importedIds = await syncBankTransactions(accountId, ebAccountUid, dateFrom, sessionPassword);
+
+  let ebBalance: number | undefined;
+  try {
+    const balData = await getAccountBalances(ebAccountUid, sessionPassword);
+    ebBalance = extractPreferredBalance(balData?.balances);
+  } catch (err) {
+    console.warn('Could not fetch EnableBanking balance for account', accountId, err);
+  }
+
+  const now = Date.now();
+  await db.accounts.update(accountId, {
+    eb_last_synced_at: now,
+    ...(ebBalance !== undefined ? { eb_balance: ebBalance, eb_balance_updated_at: now } : {}),
+    updated_at: now,
+  });
+  return importedIds;
+}
+
+export interface SyncAllBanksResult {
+  importedIds: number[];
+  syncedAccountCount: number;
+  failedAccounts: { accountId: number; accountName: string; error: string }[];
+}
+
+/**
+ * Syncs all non-archived accounts that have a linked EnableBanking `eb_account_id`.
+ */
+export async function syncAllLinkedBanks(sessionPassword?: string | null): Promise<SyncAllBanksResult> {
+  const accounts = await db.accounts.toArray();
+  const linkedAccounts = accounts.filter(a => !a.is_archived && a.id !== undefined && Boolean(a.eb_account_id));
+
+  const importedIds: number[] = [];
+  const failedAccounts: SyncAllBanksResult['failedAccounts'] = [];
+  let syncedAccountCount = 0;
+
+  for (const acc of linkedAccounts) {
+    try {
+      const ids = await syncAccountFromLatestTx(acc.id!, acc.eb_account_id!, sessionPassword);
+      importedIds.push(...ids);
+      syncedAccountCount++;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      failedAccounts.push({
+        accountId: acc.id!,
+        accountName: acc.name,
+        error: msg,
+      });
+    }
+  }
+
+  return { importedIds, syncedAccountCount, failedAccounts };
 }

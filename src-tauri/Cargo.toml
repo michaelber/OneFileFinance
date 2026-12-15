@@ -11,7 +11,7 @@ edition = "2021"
 
 [lib]
 name = "app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.6", features = [] }
@@ -28,6 +28,11 @@ tauri-plugin-http = "~2.7.0"
 tauri-plugin-shell = "2.4.0"
 
 [profile.release]
-lto = false
-codegen-units = 256
-opt-level = 3
+lto = "off"
+codegen-units = 16
+opt-level = 1
+incremental = true
+strip = "debuginfo"
+
+[profile.release.package."*"]
+opt-level = 2

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type Transaction } from '../db';
 import { format } from 'date-fns';
-import { ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { ArrowUpDown, ArrowUp, ArrowDown, FileSpreadsheet } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { formatAmount } from '../lib/formatters';
 import { categorizeDescription } from '../lib/categorization';
@@ -13,6 +13,7 @@ import { useEditableGrid } from './grid/useEditableGrid';
 import { TransactionRow } from './transactions/TransactionRow';
 import { NewTransactionRow } from './transactions/NewTransactionRow';
 import { TransactionToolbar } from './transactions/TransactionToolbar';
+import { exportTransactionsToXlsx } from '../lib/exportXlsx';
 
 export { TypeAheadSelect, DateInput, AmountInput, TextInput } from './grid/GridInputs';
 
@@ -23,6 +24,7 @@ interface TransactionTableProps {
   homeCurrency: string;
   numberFormat: string;
   accountBalance: number;
+  isAccountBalanceReady?: boolean;
   newTransactionIds?: number[];
   onSyncBankClick?: () => void;
   focusTransactionRequest?: { transactionId: number; nonce: number } | null;
@@ -34,6 +36,7 @@ export function TransactionTable({
   homeCurrency,
   numberFormat,
   accountBalance,
+  isAccountBalanceReady = true,
   newTransactionIds,
   onSyncBankClick,
   focusTransactionRequest,
@@ -506,6 +509,33 @@ export function TransactionTable({
     setSelectedIds(new Set());
   };
 
+  const handleExportXlsx = async () => {
+    try {
+      const activeAccountName = accountId !== undefined ? accountNameMap.get(accountId) : undefined;
+      const result = await exportTransactionsToXlsx({
+        transactions: filteredTransactions,
+        categoryNameMap,
+        accountNameMap,
+        accountLabel: activeAccountName,
+      });
+      if (!result.cancelled) {
+        showToast({
+          type: 'success',
+          message: `Exported ${filteredTransactions.length} transaction${filteredTransactions.length === 1 ? '' : 's'} to ${result.fileName}`,
+          durationMs: 3500,
+        });
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : JSON.stringify(err) || 'unknown error';
+      showToast({ type: 'error', message: 'Failed to export XLSX: ' + msg });
+    }
+  };
+
   const handleUpdateField = useCallback(
     async <K extends keyof Transaction>(id: number, field: K, value: Transaction[K]) => {
       const currentTx = transactions?.find(t => t.id === id);
@@ -678,6 +708,8 @@ export function TransactionTable({
         onBackToReport={onBackToReport}
         filteredCount={filteredTransactions.length}
         accountId={accountId}
+        accountBalance={accountBalance}
+        isAccountBalanceReady={isAccountBalanceReady}
         onSyncBankClick={onSyncBankClick}
         showUncategorizedOnly={showUncategorizedOnly}
         onToggleUncategorized={() => {
@@ -745,7 +777,20 @@ export function TransactionTable({
                   {renderSortIcon('account')}
                 </div>
               </th>
-              <th className={cn("px-4 w-16 text-center", compactView ? "py-1.5" : "py-3")}></th>
+              <th className={cn("px-4 w-16", compactView ? "py-1.5" : "py-3")}>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleExportXlsx}
+                    disabled={filteredTransactions.length === 0}
+                    title="Export filtered transactions to XLSX"
+                    aria-label="Export filtered transactions to XLSX"
+                    className="p-1 rounded text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:text-emerald-400 dark:hover:bg-emerald-900/20 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </button>
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">

@@ -1,9 +1,110 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { format, parseISO, isValid, parse } from 'date-fns';
 import { ChevronDown, Check, X, Trash2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { getDecimalSeparator, parseAmount } from '../../lib/formatters';
+
+interface PortalCoords {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+}
+
+/**
+ * Computes and tracks viewport-aware fixed coordinates for floating portal dropdowns.
+ */
+function useFloatingPortal(
+  containerRef: React.RefObject<HTMLDivElement | null>,
+  isOpen: boolean,
+  gap: number = 0
+) {
+  const [coords, setCoords] = useState<PortalCoords | null>(null);
+
+  const updateCoords = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const dropdownHeight = 240;
+
+    if (spaceBelow < dropdownHeight && spaceAbove > spaceBelow) {
+      setCoords({
+        bottom: window.innerHeight - rect.top + gap,
+        left: rect.left,
+        width: rect.width,
+      });
+    } else {
+      setCoords({
+        top: rect.bottom + gap,
+        left: rect.left,
+        width: rect.width,
+      });
+    }
+  }, [containerRef, gap]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCoords(null);
+      return;
+    }
+    updateCoords();
+    window.addEventListener('scroll', updateCoords, true);
+    window.addEventListener('resize', updateCoords);
+    return () => {
+      window.removeEventListener('scroll', updateCoords, true);
+      window.removeEventListener('resize', updateCoords);
+    };
+  }, [isOpen, updateCoords]);
+
+  return { coords, updateCoords };
+}
+
+const COMMIT_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+/**
+ * Shared draft-state, blur-commit, and grid navigation key handling for inline grid inputs.
+ */
+function useGridCellInput<T>({
+  value,
+  formatToDisplay,
+  parseAndCommit,
+  resetOnBlur = false,
+  onKeyDown,
+  onBlur,
+}: {
+  value: T;
+  formatToDisplay: (val: T) => string;
+  parseAndCommit: (draft: string) => void;
+  resetOnBlur?: boolean;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  onBlur?: (e: React.FocusEvent<HTMLInputElement>) => void;
+}) {
+  const [inputValue, setInputValue] = useState(() => formatToDisplay(value));
+
+  useEffect(() => {
+    setInputValue(formatToDisplay(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+
+  const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
+    parseAndCommit(inputValue);
+    if (resetOnBlur) {
+      setInputValue(formatToDisplay(value));
+    }
+    onBlur?.(e);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (COMMIT_KEYS.has(e.key)) {
+      parseAndCommit(inputValue);
+    }
+    onKeyDown?.(e);
+  };
+
+  return { inputValue, setInputValue, handleBlur, handleKeyDown };
+}
 
 export interface TypeAheadOption {
   id: number;
@@ -37,46 +138,9 @@ export function TypeAheadSelect({
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const [coords, setCoords] = useState<{ top?: number; bottom?: number; left: number; width: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  const updateCoords = () => {
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      const dropdownHeight = 240;
-
-      if (spaceBelow < dropdownHeight && spaceAbove > spaceBelow) {
-        setCoords({
-          bottom: window.innerHeight - rect.top + 4,
-          left: rect.left,
-          width: rect.width,
-        });
-      } else {
-        setCoords({
-          top: rect.bottom + 4,
-          left: rect.left,
-          width: rect.width,
-        });
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (isOpen) {
-      updateCoords();
-      window.addEventListener('scroll', updateCoords, true);
-      window.addEventListener('resize', updateCoords);
-      return () => {
-        window.removeEventListener('scroll', updateCoords, true);
-        window.removeEventListener('resize', updateCoords);
-      };
-    } else {
-      setCoords(null);
-    }
-  }, [isOpen]);
+  const { coords, updateCoords } = useFloatingPortal(containerRef, isOpen, 4);
 
   const selectedOption = options.find(o => o.id === value);
   const displayValue = isOpen ? search : (selectedOption?.name || '');
@@ -123,11 +187,7 @@ export function TypeAheadSelect({
         }) as React.KeyboardEvent;
         onKeyDown(simulatedEvent);
       }
-    } else if (e.key === 'ArrowRight') {
-      if (!isOpen && onKeyDown) {
-        onKeyDown(e);
-      }
-    } else if (e.key === 'ArrowLeft') {
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       if (!isOpen && onKeyDown) {
         onKeyDown(e);
       }
@@ -263,54 +323,10 @@ export function CustomSelect<T extends string | number>({
   variant?: 'default' | 'table';
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top?: number; bottom?: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 0,
-  });
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const { coords } = useFloatingPortal(containerRef, isOpen, 0);
   const selectedOption = options.find(o => o.value === value);
-
-  const updatePosition = () => {
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      const dropdownHeight = 240;
-
-      if (spaceBelow < dropdownHeight && spaceAbove > spaceBelow) {
-        setCoords({
-          bottom: window.innerHeight - rect.top,
-          left: rect.left,
-          width: rect.width,
-        });
-      } else {
-        setCoords({
-          top: rect.bottom,
-          left: rect.left,
-          width: rect.width,
-        });
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (isOpen) {
-      updatePosition();
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    window.addEventListener('scroll', updatePosition, true);
-    window.addEventListener('resize', updatePosition);
-    return () => {
-      window.removeEventListener('scroll', updatePosition, true);
-      window.removeEventListener('resize', updatePosition);
-    };
-  }, [isOpen]);
 
   return (
     <div className={cn("relative", className)} ref={containerRef}>
@@ -355,7 +371,7 @@ export function CustomSelect<T extends string | number>({
         <ChevronDown className={cn("w-4 h-4 text-slate-400 transition-transform", isOpen && "rotate-180")} />
       </button>
 
-      {isOpen &&
+      {isOpen && coords &&
         createPortal(
           <>
             <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
@@ -416,34 +432,23 @@ export function DateInput({
 }) {
   const formatToDisplay = (val?: string) =>
     val && isValid(parseISO(val)) ? format(parseISO(val), 'dd.MM.yyyy') : (val || '');
-  const [inputValue, setInputValue] = useState(() => formatToDisplay(value));
 
-  useEffect(() => {
-    setInputValue(formatToDisplay(value));
-  }, [value]);
-
-  const handleCommit = (val: string) => {
-    const parsed = parse(val, 'dd.MM.yyyy', new Date());
-    if (isValid(parsed)) {
-      const newValue = format(parsed, 'yyyy-MM-dd');
-      if (newValue !== value) {
-        onChange(newValue);
+  const { inputValue, setInputValue, handleBlur, handleKeyDown } = useGridCellInput({
+    value: value || '',
+    formatToDisplay,
+    resetOnBlur: true,
+    onKeyDown,
+    onBlur,
+    parseAndCommit: (draft) => {
+      const parsed = parse(draft, 'dd.MM.yyyy', new Date());
+      if (isValid(parsed)) {
+        const newValue = format(parsed, 'yyyy-MM-dd');
+        if (newValue !== value) {
+          onChange(newValue);
+        }
       }
-    }
-  };
-
-  const handleBlur = () => {
-    handleCommit(inputValue);
-    setInputValue(formatToDisplay(value));
-    onBlur?.();
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-      handleCommit(inputValue);
-    }
-    onKeyDown(e);
-  };
+    },
+  });
 
   return (
     <input
@@ -481,36 +486,25 @@ export function AmountInput({
 }) {
   const decimalSeparator = getDecimalSeparator(numberFormat || 'default');
   const formatToDisplay = (val: number) => (val === 0 ? '' : val.toString().replace('.', decimalSeparator));
-  const [inputValue, setInputValue] = useState(() => formatToDisplay(value));
+
+  const { inputValue, setInputValue, handleBlur, handleKeyDown } = useGridCellInput({
+    value,
+    formatToDisplay,
+    resetOnBlur: true,
+    onKeyDown,
+    onBlur,
+    parseAndCommit: (draft) => {
+      const parsed = parseAmount(draft, numberFormat || 'default');
+      if (parsed !== value) {
+        onChange(parsed);
+      }
+    },
+  });
 
   useEffect(() => {
     setInputValue(formatToDisplay(value));
-  }, [value, decimalSeparator]);
-
-  const handleCommit = (val: string) => {
-    const parsed = parseAmount(val, numberFormat || 'default');
-    if (parsed !== value) {
-      onChange(parsed);
-    }
-  };
-
-  const handleBlur = () => {
-    handleCommit(inputValue);
-    setInputValue(formatToDisplay(value));
-    onBlur?.();
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-      handleCommit(inputValue);
-    }
-    onKeyDown(e);
-  };
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/[^0-9.,+-]/g, '');
-    setInputValue(val);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decimalSeparator]);
 
   return (
     <input
@@ -519,7 +513,7 @@ export function AmountInput({
       inputMode="decimal"
       className={cn("w-full bg-transparent border-none p-0 text-sm focus:outline-none font-semibold", className)}
       value={inputValue}
-      onChange={handleChange}
+      onChange={(e) => setInputValue(e.target.value.replace(/[^0-9.,+-]/g, ''))}
       onFocus={onFocus}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
@@ -542,31 +536,19 @@ export function DayInput({
   autoFocus?: boolean;
   className?: string;
 }) {
-  const [inputValue, setInputValue] = useState(value.toString());
-
-  useEffect(() => {
-    setInputValue(value.toString());
-  }, [value]);
-
-  const handleCommit = (val: string) => {
-    const day = val === '' ? 1 : parseInt(val, 10);
-    const clampedDay = Math.max(1, Math.min(31, isNaN(day) ? 1 : day));
-    if (clampedDay !== value) {
-      onChange(clampedDay);
-    }
-  };
-
-  const handleBlur = () => {
-    handleCommit(inputValue);
-    onBlur?.();
-  };
-
-  const handleKeyDownInternal = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-      handleCommit(inputValue);
-    }
-    onKeyDown(e);
-  };
+  const { inputValue, setInputValue, handleBlur, handleKeyDown } = useGridCellInput({
+    value,
+    formatToDisplay: (val) => val.toString(),
+    onKeyDown,
+    onBlur,
+    parseAndCommit: (draft) => {
+      const day = draft === '' ? 1 : parseInt(draft, 10);
+      const clampedDay = Math.max(1, Math.min(31, isNaN(day) ? 1 : day));
+      if (clampedDay !== value) {
+        onChange(clampedDay);
+      }
+    },
+  });
 
   return (
     <input
@@ -577,7 +559,7 @@ export function DayInput({
       value={inputValue}
       onChange={(e) => setInputValue(e.target.value.replace(/[^0-9]/g, ''))}
       onBlur={handleBlur}
-      onKeyDown={handleKeyDownInternal}
+      onKeyDown={handleKeyDown}
     />
   );
 }
@@ -605,29 +587,17 @@ export function TextInput({
   placeholder?: string;
   inputRef?: React.RefObject<HTMLInputElement | null>;
 }) {
-  const [inputValue, setInputValue] = useState(value);
-
-  useEffect(() => {
-    setInputValue(value);
-  }, [value]);
-
-  const handleCommit = (val: string) => {
-    if (val !== value) {
-      onChange(val);
-    }
-  };
-
-  const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    handleCommit(inputValue);
-    onBlur?.(e);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-      handleCommit(inputValue);
-    }
-    onKeyDown?.(e);
-  };
+  const { inputValue, setInputValue, handleBlur, handleKeyDown } = useGridCellInput({
+    value,
+    formatToDisplay: (val) => val,
+    onKeyDown,
+    onBlur,
+    parseAndCommit: (draft) => {
+      if (draft !== value) {
+        onChange(draft);
+      }
+    },
+  });
 
   return (
     <input

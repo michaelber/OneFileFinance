@@ -325,27 +325,66 @@ export function CategoryDetailsTab({
         )}
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm text-left">
+      <div className="w-full overflow-hidden">
+        <table className="w-full table-fixed text-sm text-left">
+          <colgroup>
+            <col />
+            <col className="w-28 sm:w-36" />
+            <col className="w-28 sm:w-40" />
+            <col className="w-24 sm:w-36" />
+            <col className="w-24 sm:w-28" />
+          </colgroup>
           <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-y border-slate-200 dark:border-slate-800">
             <tr>
-              <th className={cn("px-6 font-medium", compactView ? "py-2" : "py-3")}>Description Group</th>
-              <th className={cn("px-6 font-medium text-right", compactView ? "py-2" : "py-3")}>Total Amount</th>
-              <th className={cn("px-6 font-medium text-left", compactView ? "py-2" : "py-3")}>Category</th>
-              <th className={cn("px-6 font-medium text-left", compactView ? "py-2" : "py-3")}>Account</th>
-              <th className={cn("px-6 font-medium text-right", compactView ? "py-2" : "py-3")}>Transactions</th>
+              <th className={cn("px-4 font-medium truncate", compactView ? "py-2" : "py-3")}>Description Group</th>
+              <th className={cn("px-3 font-medium text-right whitespace-nowrap", compactView ? "py-2" : "py-3")}>Total Amount</th>
+              <th className={cn("px-3 font-medium text-left truncate", compactView ? "py-2" : "py-3")}>Category</th>
+              <th className={cn("px-3 font-medium text-left truncate", compactView ? "py-2" : "py-3")}>Account</th>
+              <th className={cn("px-4 font-medium text-right whitespace-nowrap", compactView ? "py-2" : "py-3")}>Transactions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50">
             {groupedData.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-6 py-8 text-center text-slate-500 dark:text-slate-400">
+                <td colSpan={5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                   No transactions found for the selected filters.
                 </td>
               </tr>
             ) : (
-              groupedData.map(group =>
-                group.transactions.length === 1 ? (
+              groupedData.map(group => {
+                const renderSingleTxCells = (tx: Transaction, rowPad: string, isChild = false) => {
+                  const catName = categories?.find(c => c.id === tx.category_id)?.name || 'Uncategorized';
+                  const accName = accounts?.find(a => a.id === tx.account_id)?.name || 'Unassigned';
+                  return (
+                    <>
+                      <td className={cn(isChild ? "pl-8 pr-4 text-slate-600 dark:text-slate-300" : "px-4 font-medium text-slate-700 dark:text-slate-300", rowPad)}>
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <div className="flex items-center min-w-0 flex-1">
+                            <span className="text-slate-400 dark:text-slate-500 mr-2.5 text-xs font-normal shrink-0">{tx.date}</span>
+                            <span className="truncate" title={tx.description}>{tx.description}</span>
+                          </div>
+                          {onTransactionClick && (
+                            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                          )}
+                        </div>
+                      </td>
+                      <td className={cn("px-3 text-right whitespace-nowrap", !isChild && "font-medium", rowPad, tx.amount < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
+                        {formatExactAmount(tx.amount)}
+                      </td>
+                      <td className={cn("px-3 text-slate-500 dark:text-slate-400 text-sm truncate", rowPad)} title={catName}>
+                        {catName}
+                      </td>
+                      <td className={cn("px-3 text-slate-500 dark:text-slate-400 text-sm truncate", rowPad)} title={accName}>
+                        {accName}
+                      </td>
+                      <td className={cn("px-4 text-right text-slate-400 dark:text-slate-500 whitespace-nowrap", rowPad)}>
+                        {isChild ? '' : 1}
+                      </td>
+                    </>
+                  );
+                };
+
+                return group.transactions.length === 1 ? (
                   <tr
                     key={group.transactions[0].id || group.keyword}
                     onClick={() => onTransactionClick?.(group.transactions[0])}
@@ -357,27 +396,7 @@ export function CategoryDetailsTab({
                         : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                     )}
                   >
-                    <td className={cn("px-6 font-medium text-slate-700 dark:text-slate-300 flex items-center justify-between gap-2", compactView ? "py-2" : "py-4")}>
-                      <div className="flex items-center min-w-0">
-                        <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs font-normal shrink-0">{group.transactions[0].date}</span>
-                        <span className="truncate">{group.transactions[0].description}</span>
-                      </div>
-                      {onTransactionClick && (
-                        <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                      )}
-                    </td>
-                    <td className={cn("px-6 text-right font-medium", compactView ? "py-2" : "py-4", group.total < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
-                      {formatExactAmount(group.total)}
-                    </td>
-                    <td className={cn("px-6 text-slate-500 dark:text-slate-400 text-sm", compactView ? "py-2" : "py-4")}>
-                      {categories?.find(c => c.id === group.transactions[0].category_id)?.name || 'Uncategorized'}
-                    </td>
-                    <td className={cn("px-6 text-slate-500 dark:text-slate-400 text-sm", compactView ? "py-2" : "py-4")}>
-                      {accounts?.find(a => a.id === group.transactions[0].account_id)?.name || 'Unassigned'}
-                    </td>
-                    <td className={cn("px-6 text-right text-slate-400 dark:text-slate-500", compactView ? "py-2" : "py-4")}>
-                      1
-                    </td>
+                    {renderSingleTxCells(group.transactions[0], compactView ? "py-2" : "py-4")}
                   </tr>
                 ) : (
                   <React.Fragment key={group.keyword}>
@@ -385,16 +404,18 @@ export function CategoryDetailsTab({
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
                       onClick={() => toggleGroup(group.keyword)}
                     >
-                      <td className={cn("px-6 font-medium text-slate-900 dark:text-slate-100 flex items-center", compactView ? "py-2" : "py-4")}>
-                        {expandedGroups[group.keyword] ? <ChevronDown className="w-4 h-4 mr-2 text-slate-400" /> : <ChevronRight className="w-4 h-4 mr-2 text-slate-400" />}
-                        {group.keyword}
+                      <td className={cn("px-4 font-medium text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}>
+                        <div className="flex items-center min-w-0">
+                          {expandedGroups[group.keyword] ? <ChevronDown className="w-4 h-4 mr-2 text-slate-400 shrink-0" /> : <ChevronRight className="w-4 h-4 mr-2 text-slate-400 shrink-0" />}
+                          <span className="truncate" title={group.keyword}>{group.keyword}</span>
+                        </div>
                       </td>
-                      <td className={cn("px-6 text-right font-medium", compactView ? "py-2" : "py-4", group.total < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
+                      <td className={cn("px-3 text-right font-medium whitespace-nowrap", compactView ? "py-2" : "py-4", group.total < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
                         {formatExactAmount(group.total)}
                       </td>
-                      <td className={cn("px-6", compactView ? "py-2" : "py-4")}></td>
-                      <td className={cn("px-6", compactView ? "py-2" : "py-4")}></td>
-                      <td className={cn("px-6 text-right text-slate-500 dark:text-slate-400", compactView ? "py-2" : "py-4")}>
+                      <td className={cn("px-3", compactView ? "py-2" : "py-4")}></td>
+                      <td className={cn("px-3", compactView ? "py-2" : "py-4")}></td>
+                      <td className={cn("px-4 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap", compactView ? "py-2" : "py-4")}>
                         {group.transactions.length}
                       </td>
                     </tr>
@@ -409,41 +430,23 @@ export function CategoryDetailsTab({
                             onTransactionClick && "cursor-pointer hover:bg-blue-50/60 dark:hover:bg-blue-900/20"
                           )}
                         >
-                          <td className={cn("px-6 pl-12 text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2", compactView ? "py-1.5" : "py-2")}>
-                            <div className="flex items-center min-w-0">
-                              <span className="text-slate-400 dark:text-slate-500 mr-3 text-xs shrink-0">{t.date}</span>
-                              <span className="truncate">{t.description}</span>
-                            </div>
-                            {onTransactionClick && (
-                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                            )}
-                          </td>
-                          <td className={cn("px-6 text-right", compactView ? "py-1.5" : "py-2", t.amount < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
-                            {formatExactAmount(t.amount)}
-                          </td>
-                          <td className={cn("px-6 text-slate-500 dark:text-slate-400 text-sm", compactView ? "py-1.5" : "py-2")}>
-                            {categories?.find(c => c.id === t.category_id)?.name || 'Uncategorized'}
-                          </td>
-                          <td className={cn("px-6 text-slate-500 dark:text-slate-400 text-sm", compactView ? "py-1.5" : "py-2")}>
-                            {accounts?.find(a => a.id === t.account_id)?.name || 'Unassigned'}
-                          </td>
-                          <td className={cn("px-6", compactView ? "py-1.5" : "py-2")}></td>
+                          {renderSingleTxCells(t, compactView ? "py-1.5" : "py-2", true)}
                         </tr>
                       ))}
                   </React.Fragment>
-                )
-              )
+                );
+              })
             )}
           </tbody>
           {groupedData.length > 0 && (
             <tfoot className="bg-slate-50 dark:bg-slate-950 font-semibold border-t border-slate-200 dark:border-slate-800">
               <tr>
-                <td className={cn("px-6 text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}>Total</td>
-                <td className={cn("px-6 text-right", compactView ? "py-2" : "py-4")}>
+                <td className={cn("px-4 text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}>Total</td>
+                <td className={cn("px-3 text-right whitespace-nowrap", compactView ? "py-2" : "py-4")}>
                   {formatExactAmount(groupedData.reduce((sum, g) => sum + g.total, 0))}
                 </td>
-                <td colSpan={2} className={cn("px-6 text-right text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}></td>
-                <td className={cn("px-6 text-right text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}>
+                <td colSpan={2} className={cn("px-3 text-right text-slate-900 dark:text-slate-100", compactView ? "py-2" : "py-4")}></td>
+                <td className={cn("px-4 text-right text-slate-900 dark:text-slate-100 whitespace-nowrap", compactView ? "py-2" : "py-4")}>
                   {groupedData.reduce((sum, g) => sum + g.transactions.length, 0)}
                 </td>
               </tr>

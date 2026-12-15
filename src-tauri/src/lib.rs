@@ -12,6 +12,19 @@ fn write_file_direct(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn write_binary_file_direct(path: String, content: Vec<u8>) -> Result<(), String> {
+    use std::path::Path;
+    let target = Path::new(&path);
+    let tmp_path = format!("{}.tmp", path);
+    std::fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn read_file_direct(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
@@ -93,6 +106,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             write_file_direct,
+            write_binary_file_direct,
             read_file_direct,
             get_cli_args,
             register_file_association,

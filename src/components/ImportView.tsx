@@ -162,7 +162,6 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
       try {
         const text = await file.text();
         Papa.parse(text, {
-          preview: 50, // Only preview first 50 rows initially
           skipEmptyLines: true,
           complete: (results) => {
             const data = results.data as string[][];
@@ -177,7 +176,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                   newParsedData.headers.includes(mapping.date) && 
                   newParsedData.headers.includes(mapping.amount) && 
                   mapping.description.every(d => newParsedData.headers.includes(d))) {
-                processData(newParsedData, file);
+                processData(newParsedData);
               } else {
                 setStep('mapping');
               }
@@ -199,7 +198,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
         if (json.length > 0) {
           const newParsedData = {
             headers: json[0].map(String),
-            rows: json.slice(1, 51) // Preview first 50
+            rows: json.slice(1)
           };
           setParsedData(newParsedData);
           
@@ -207,7 +206,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
               newParsedData.headers.includes(mapping.date) && 
               newParsedData.headers.includes(mapping.amount) && 
               mapping.description.every(d => newParsedData.headers.includes(d))) {
-            processData(newParsedData, file);
+            processData(newParsedData);
           } else {
             setStep('mapping');
           }
@@ -276,27 +275,15 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
     return null;
   };
 
-  const processData = async (currentParsedData = parsedData, currentFile = file) => {
-    if (!currentParsedData || !currentFile) return;
+  const processData = async (currentParsedData = parsedData) => {
+    if (!currentParsedData) return;
 
     // Automatically save mapping when proceeding
     if (selectedAccountId) {
       await db.settings.put({ key: `importMapping_${selectedAccountId}`, value: mapping, updated_at: Date.now() });
     }
 
-    // We need to parse the full file now, not just the preview
-    let fullRows: any[][] = [];
-    
-    if (currentFile.name.toLowerCase().endsWith('.csv')) {
-      const text = await currentFile.text();
-      const results = Papa.parse(text, { skipEmptyLines: true });
-      fullRows = (results.data as string[][]).slice(1);
-    } else if (currentFile.name.toLowerCase().match(/\.(xlsx|xls)$/)) {
-      const data = await currentFile.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array' });
-      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-      fullRows = (XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][]).slice(1);
-    }
+    const fullRows = currentParsedData.rows;
 
     const existingTransactions = selectedAccountId ? await db.transactions.where('account_id').equals(Number(selectedAccountId)).toArray() : await db.transactions.toArray();
     const allAccounts = await db.accounts.toArray();
@@ -612,7 +599,7 @@ export function ImportView({ onBack, initialAccountId, initialFile, onImportComp
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {parsedData.rows.map((row, i) => (
+                    {parsedData.rows.slice(0, 50).map((row, i) => (
                       <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                         {parsedData.headers.map((_, j) => (
                           <td key={j} className="px-4 py-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">

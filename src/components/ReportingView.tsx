@@ -112,7 +112,7 @@ export function ReportingView({
   if (!transactions || !metrics) return <div className="p-8">Loading...</div>;
 
   return (
-    <div className="p-8 space-y-8">
+    <div className="p-8 space-y-8 overflow-x-clip">
       <header>
         <h2 className="text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">Reports dashboard</h2>
       </header>
@@ -159,7 +159,9 @@ export function ReportingView({
 
       {activeTab === 'netWorth' && (
         <NetWorthTab 
-          transactions={transactions} 
+          transactions={transactions}
+          accounts={accounts}
+          categories={categories}
           metrics={metrics} 
           formatRoundedAmount={formatRoundedAmount} 
         />

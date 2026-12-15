@@ -1,54 +1,46 @@
 import { db } from '../db';
 
+function getDefaultAccountTypes(now: number) {
+  return [
+    { id: 1, name: 'Cash', icon: 'Wallet', updated_at: now },
+    { id: 2, name: 'Stocks', icon: 'TrendingUp', updated_at: now },
+    { id: 3, name: 'Real Estate', icon: 'Home', updated_at: now },
+    { id: 4, name: 'Crypto', icon: 'Coins', updated_at: now },
+    { id: 5, name: 'Fixed Deposit', icon: 'ArrowUpRight', updated_at: now },
+    { id: 6, name: 'Accounts Receivable', icon: 'Hammer', updated_at: now },
+  ];
+}
+
+function getDefaultAccounts(now: number) {
+  return [
+    { id: 1, name: 'Cash', account_type_id: 1, is_liquid: true, is_archived: false, show_in_top_bar: true, description: 'Primary bank account', order: 3, updated_at: now },
+    { id: 4, name: 'Bank Account', account_type_id: 1, is_liquid: true, show_in_top_bar: true, is_archived: false, description: '', order: 0, updated_at: now },
+    { id: 13, name: 'Savings Account', account_type_id: 5, order: 2, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: now },
+    { id: 14, name: 'Crypto Exchange', account_type_id: 4, order: 4, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: now },
+    { id: 16, name: 'Stock Portfolio', account_type_id: 2, order: 1, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: now },
+    { id: 17, name: 'Real Estate', account_type_id: 3, order: 6, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: now },
+    { id: 18, name: 'Accounts Receivable', account_type_id: 6, order: 7, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: now },
+  ];
+}
 
 export async function seedBlankData() {
-  await db.account_types.bulkAdd([
-    { id: 1, name: 'Cash', icon: 'Wallet', updated_at: Date.now() },
-    { id: 2, name: 'Stocks', icon: 'TrendingUp', updated_at: Date.now() },
-    { id: 3, name: 'Real Estate', icon: 'Home', updated_at: Date.now() },
-    { id: 4, name: 'Crypto', icon: 'Coins', updated_at: Date.now() },
-    { id: 5, name: 'Fixed Deposit', icon: 'ArrowUpRight', updated_at: Date.now() },
-    { id: 6, name: 'Accounts Receivable', icon: 'Hammer', updated_at: Date.now() }
-  ]);
-
-  await db.accounts.bulkAdd([
-    { id: 1, name: 'Cash', account_type_id: 1, is_liquid: true, is_archived: false, show_in_top_bar: true, description: 'Primary bank account', order: 3, updated_at: Date.now() },
-    { id: 4, name: 'Bank Account', account_type_id: 1, is_liquid: true, show_in_top_bar: true, is_archived: false, description: '', order: 0, updated_at: Date.now() },
-    { id: 13, name: 'Savings Account', account_type_id: 5, order: 2, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 14, name: 'Crypto Exchange', account_type_id: 4, order: 4, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 16, name: 'Stock Portfolio', account_type_id: 2, order: 1, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 17, name: 'Real Estate', account_type_id: 3, order: 6, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 18, name: 'Accounts Receivable', account_type_id: 6, order: 7, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() }
-  ]);
+  const now = Date.now();
+  await db.account_types.bulkAdd(getDefaultAccountTypes(now));
+  await db.accounts.bulkAdd(getDefaultAccounts(now));
 
   await db.categories.bulkAdd([
-    { id: 1, name: 'Salary', icon: 'Briefcase', updated_at: Date.now() },
-    { id: 2, name: 'Housing', icon: 'Home', updated_at: Date.now() },
-    { id: 3, name: 'Groceries', icon: 'ShoppingBag', updated_at: Date.now() },
-    { id: 4, name: 'Transportation', icon: 'Train', updated_at: Date.now() },
-    { id: 5, name: 'Leisure', icon: 'Heart', updated_at: Date.now() },
+    { id: 1, name: 'Salary', icon: 'Briefcase', updated_at: now },
+    { id: 2, name: 'Housing', icon: 'Home', updated_at: now },
+    { id: 3, name: 'Groceries', icon: 'ShoppingBag', updated_at: now },
+    { id: 4, name: 'Transportation', icon: 'Train', updated_at: now },
+    { id: 5, name: 'Leisure', icon: 'Heart', updated_at: now },
   ]);
 }
 
 export async function seedSampleData() {
-  await db.account_types.bulkAdd([
-    { id: 1, name: 'Cash', icon: 'Wallet', updated_at: Date.now() },
-    { id: 2, name: 'Stocks', icon: 'TrendingUp', updated_at: Date.now() },
-    { id: 3, name: 'Real Estate', icon: 'Home', updated_at: Date.now() },
-    { id: 4, name: 'Crypto', icon: 'Coins', updated_at: Date.now() },
-    { id: 5, name: 'Fixed Deposit', icon: 'ArrowUpRight', updated_at: Date.now() },
-    { id: 6, name: 'Accounts Receivable', icon: 'Hammer', updated_at: Date.now() }
-  ]);
-
-  await db.accounts.bulkAdd([
-    { id: 1, name: 'Cash', account_type_id: 1, is_liquid: true, is_archived: false, show_in_top_bar: true, description: 'Primary bank account', order: 3, updated_at: Date.now() },
-    { id: 4, name: 'Bank Account', account_type_id: 1, is_liquid: true, show_in_top_bar: true, is_archived: false, description: '', order: 0, updated_at: Date.now() },
-    { id: 13, name: 'Savings Account', account_type_id: 5, order: 2, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 14, name: 'Crypto Exchange', account_type_id: 4, order: 4, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 16, name: 'Stock Portfolio', account_type_id: 2, order: 1, is_liquid: false, show_in_top_bar: true, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 17, name: 'Real Estate', account_type_id: 3, order: 6, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() },
-    { id: 18, name: 'Accounts Receivable', account_type_id: 6, order: 7, is_liquid: false, show_in_top_bar: false, is_archived: false, description: '', updated_at: Date.now() }
-  ]);
+  const now = Date.now();
+  await db.account_types.bulkAdd(getDefaultAccountTypes(now));
+  await db.accounts.bulkAdd(getDefaultAccounts(now));
 
   await db.categories.bulkAdd([
     { id: 5, name: 'Asset Purchase', icon: 'Home', updated_at: Date.now() },

@@ -74,6 +74,45 @@ export function DataSecuritySection({
     }
   };
 
+  const syncPrivateKeyEncryption = async (oldPassword: string | null, nextPassword: string | null) => {
+    const pkObj = await db.settings.get('enableBanking_privateKey');
+    if (!pkObj?.value || typeof pkObj.value !== 'string') return;
+
+    const isEncrypted = pkObj.value.startsWith('OFF_ENC::');
+    if (nextPassword) {
+      const plainKey = isEncrypted && oldPassword ? await decryptData(pkObj.value, oldPassword) : pkObj.value;
+      if (!plainKey.startsWith('OFF_ENC::')) {
+        const encryptedKey = await encryptData(plainKey, nextPassword);
+        await db.settings.put({ key: 'enableBanking_privateKey', value: encryptedKey, updated_at: Date.now() });
+      }
+    } else if (isEncrypted && oldPassword) {
+      const decryptedKey = await decryptData(pkObj.value, oldPassword);
+      await db.settings.put({ key: 'enableBanking_privateKey', value: decryptedKey, updated_at: Date.now() });
+    }
+  };
+
+  const persistLinkedFileAfterSecurityChange = async (passwordForSave: string | null, warnOnFail = false) => {
+    try {
+      if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+        await saveDatabaseToFile(storedFilePath, passwordForSave);
+      }
+    } catch (e) {
+      console.error('Save after password change failed', e);
+      if (warnOnFail) {
+        showToast({ type: 'warning', message: 'Password changed locally, but saving the linked .fin file failed.' });
+      }
+    }
+  };
+
+  const resetPasswordFormState = () => {
+    setShowPasswordSetup(false);
+    setShowChangePassword(false);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setError(null);
+  };
+
   const handleSetPassword = async () => {
     if (newPassword !== confirmPassword) {
       setError("Passwords don't match");
@@ -90,28 +129,13 @@ export function DataSecuritySection({
 
       await db.settings.put({ key: 'appPasswordHash', value: hash, updated_at: Date.now() });
       await db.settings.put({ key: 'appPasswordSalt', value: salt, updated_at: Date.now() });
-
-      const pkObj = await db.settings.get('enableBanking_privateKey');
-      if (pkObj?.value && typeof pkObj.value === 'string' && !pkObj.value.startsWith('OFF_ENC::')) {
-        const encryptedKey = await encryptData(pkObj.value, newPassword);
-        await db.settings.put({ key: 'enableBanking_privateKey', value: encryptedKey, updated_at: Date.now() });
-      }
+      await syncPrivateKeyEncryption(null, newPassword);
 
       onSessionPasswordChange?.(newPassword);
-
-      try {
-        if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-          await saveDatabaseToFile(storedFilePath, newPassword);
-        }
-      } catch (e) {
-        console.error('Save after password change failed', e);
-      }
+      await persistLinkedFileAfterSecurityChange(newPassword);
 
       setSecuritySuccessMessage('Password successfully set');
-      setShowPasswordSetup(false);
-      setNewPassword('');
-      setConfirmPassword('');
-      setError(null);
+      resetPasswordFormState();
       setTimeout(() => setSecuritySuccessMessage(null), 5000);
     } catch (err) {
       console.error(err);
@@ -147,17 +171,7 @@ export function DataSecuritySection({
         return;
       }
 
-      const pkObj = await db.settings.get('enableBanking_privateKey');
-      if (pkObj?.value && typeof pkObj.value === 'string') {
-        if (pkObj.value.startsWith('OFF_ENC::')) {
-          const decryptedKey = await decryptData(pkObj.value, currentPassword);
-          const reEncryptedKey = await encryptData(decryptedKey, newPassword);
-          await db.settings.put({ key: 'enableBanking_privateKey', value: reEncryptedKey, updated_at: Date.now() });
-        } else {
-          const encryptedKey = await encryptData(pkObj.value, newPassword);
-          await db.settings.put({ key: 'enableBanking_privateKey', value: encryptedKey, updated_at: Date.now() });
-        }
-      }
+      await syncPrivateKeyEncryption(currentPassword, newPassword);
 
       const newSalt = generateSaltHex();
       const newHash = await hashPassword(newPassword, newSalt);
@@ -165,22 +179,10 @@ export function DataSecuritySection({
       await db.settings.put({ key: 'appPasswordSalt', value: newSalt, updated_at: Date.now() });
 
       onSessionPasswordChange?.(newPassword);
-
-      try {
-        if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-          await saveDatabaseToFile(storedFilePath, newPassword);
-        }
-      } catch (e) {
-        console.error('Save after password change failed', e);
-        showToast({ type: 'warning', message: 'Password changed locally, but saving the linked .fin file failed.' });
-      }
+      await persistLinkedFileAfterSecurityChange(newPassword, true);
 
       setSecuritySuccessMessage('Password successfully changed');
-      setShowChangePassword(false);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setError(null);
+      resetPasswordFormState();
       setTimeout(() => setSecuritySuccessMessage(null), 5000);
     } catch (err) {
       console.error(err);
@@ -193,8 +195,7 @@ export function DataSecuritySection({
     if (pkObj?.value && typeof pkObj.value === 'string' && pkObj.value.startsWith('OFF_ENC::')) {
       if (sessionPassword) {
         try {
-          const decryptedKey = await decryptData(pkObj.value, sessionPassword);
-          await db.settings.put({ key: 'enableBanking_privateKey', value: decryptedKey, updated_at: Date.now() });
+          await syncPrivateKeyEncryption(sessionPassword, null);
         } catch (err) {
           console.error('Failed to decrypt EnableBanking private key while removing password', err);
           setError('Could not decrypt stored banking private key with current session password.');
@@ -208,15 +209,9 @@ export function DataSecuritySection({
     await db.settings.put({ key: 'fileEncryptionEnabled', value: false, updated_at: Date.now() });
     onSessionPasswordChange?.(null);
 
-    try {
-      if (storedFilePath && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-        await saveDatabaseToFile(storedFilePath, null);
-      }
-    } catch (e) {
-      console.error('Save after password removal failed', e);
-    }
+    await persistLinkedFileAfterSecurityChange(null);
 
-    setShowChangePassword(false);
+    resetPasswordFormState();
     setSecuritySuccessMessage('Password protection removed');
     setTimeout(() => setSecuritySuccessMessage(null), 5000);
   };
@@ -500,23 +495,27 @@ export function DataSecuritySection({
               </div>
             </div>
 
-            {showChangePassword && hasPassword && (
+            {((showChangePassword && hasPassword) || (showPasswordSetup && !hasPassword)) && (
               <div className="pt-4 border-t border-slate-200 dark:border-slate-700/50 space-y-4 animate-fade-in">
                 <div className="space-y-4 max-w-sm">
+                  {hasPassword && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Current Password</label>
+                      <input
+                        type="password"
+                        value={currentPassword}
+                        onChange={(e) => {
+                          setCurrentPassword(e.target.value);
+                          setError(null);
+                        }}
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Current Password</label>
-                    <input
-                      type="password"
-                      value={currentPassword}
-                      onChange={(e) => {
-                        setCurrentPassword(e.target.value);
-                        setError(null);
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">New Password</label>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {hasPassword ? 'New Password' : 'New Password'}
+                    </label>
                     <input
                       type="password"
                       value={newPassword}
@@ -528,7 +527,9 @@ export function DataSecuritySection({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Confirm New Password</label>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {hasPassword ? 'Confirm New Password' : 'Confirm Password'}
+                    </label>
                     <input
                       type="password"
                       value={confirmPassword}
@@ -547,77 +548,14 @@ export function DataSecuritySection({
                   )}
                   <div className="flex gap-2">
                     <button
-                      onClick={handleChangePassword}
-                      disabled={!currentPassword || !newPassword || !confirmPassword}
+                      onClick={hasPassword ? handleChangePassword : handleSetPassword}
+                      disabled={(hasPassword && !currentPassword) || !newPassword || !confirmPassword}
                       className="flex-1 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-lg transition-colors disabled:opacity-50"
                     >
-                      Update Password
+                      {hasPassword ? 'Update Password' : 'Save'}
                     </button>
                     <button
-                      onClick={() => {
-                        setShowChangePassword(false);
-                        setCurrentPassword('');
-                        setNewPassword('');
-                        setConfirmPassword('');
-                        setError(null);
-                      }}
-                      className="px-4 py-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-sm font-bold rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {showPasswordSetup && !hasPassword && (
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-700/50 space-y-4 animate-fade-in">
-                <div className="space-y-4 max-w-sm">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">New Password</label>
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => {
-                        setNewPassword(e.target.value);
-                        setError(null);
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Confirm Password</label>
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => {
-                        setConfirmPassword(e.target.value);
-                        setError(null);
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  {error && (
-                    <div className="text-sm font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
-                      <AlertCircle className="w-4 h-4" />
-                      {error}
-                    </div>
-                  )}
-                  <div className="flex gap-2">
-                    <button
-                      onClick={handleSetPassword}
-                      disabled={!newPassword || !confirmPassword}
-                      className="flex-1 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-lg transition-colors disabled:opacity-50"
-                    >
-                      Save
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowPasswordSetup(false);
-                        setNewPassword('');
-                        setConfirmPassword('');
-                        setError(null);
-                      }}
+                      onClick={resetPasswordFormState}
                       className="px-4 py-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-sm font-bold rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
                     >
                       Cancel

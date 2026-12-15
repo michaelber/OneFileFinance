@@ -1,19 +1,23 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Category, Transaction } from '../../db';
 import {
+  aggregateMonthlyByCategorySign,
   calculateAverages,
   calculateCapitalGains,
   calculateCumulativeSum,
   calculateExpenses,
   calculateFinancialFreedomYears,
   calculateIncome,
+  calculateLiquiditySummary,
   calculateMonthsSinceInception,
   calculateNetWorth,
   calculateNetWorth12M,
   calculateNetWorthYTD,
   calculateSavingsRate,
+  computeNetWorthYAxisScale,
   extractDescriptionGroup,
 } from '../reportingUtils';
+import type { Account } from '../../db';
 
 const makeTx = (overrides: Partial<Transaction>): Transaction => ({
   description: 'Test',
@@ -120,6 +124,93 @@ describe('reportingUtils', () => {
     it('handles empty descriptions gracefully', () => {
       expect(extractDescriptionGroup('')).toEqual({ key: 'unknown', label: 'Unknown' });
       expect(extractDescriptionGroup(null)).toEqual({ key: 'unknown', label: 'Unknown' });
+    });
+  });
+
+  it('aggregates monthly and yearly income/expenses per category sign', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+
+    const txs = [
+      makeTx({ amount: 5000, category_id: 3, date: '2026-01-01' }), // OpeningBalance -> excluded
+      makeTx({ amount: 3000, category_id: 1, date: '2026-05-01' }),
+      makeTx({ amount: -500, category_id: 2, date: '2026-05-02' }),
+      makeTx({ amount: 100, category_id: 2, date: '2026-05-04' }), // Refund reduces Groceries expense to -400
+    ];
+
+    const agg = aggregateMonthlyByCategorySign(txs, categories, true);
+    expect(agg.monthlyIncome['2026-05']).toBe(3000);
+    expect(agg.monthlyExpenses['2026-05']).toBe(400);
+    expect(agg.yearlyTotals[2026]).toEqual({ income: 3000, expenses: -400 });
+  });
+
+  it('excludes specified category icons such as CapitalGains and SeverancePay when requested', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+
+    const txs = [
+      makeTx({ amount: 5000, category_id: 3, date: '2026-05-01' }), // OpeningBalance
+      makeTx({ amount: 3000, category_id: 1, date: '2026-05-01' }), // Salary
+      makeTx({ amount: 1200, category_id: 4, date: '2026-05-02' }), // CapitalGains
+      makeTx({ amount: 8000, category_id: 5, date: '2026-05-03' }), // SeverancePay
+    ];
+
+    const agg = aggregateMonthlyByCategorySign(txs, categories, true, ['OpeningBalance', 'CapitalGains', 'SeverancePay']);
+    expect(agg.monthlyIncome['2026-05']).toBe(3000);
+  });
+
+  it('computes assets, liabilities, liquid net worth, and emergency runway', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+
+    const accounts: Account[] = [
+      { id: 1, name: 'Checking', is_liquid: true, description: '', is_archived: false, show_in_top_bar: true, account_type_id: 1, updated_at: 1 },
+      { id: 2, name: 'Brokerage', is_liquid: false, description: '', is_archived: false, show_in_top_bar: true, account_type_id: 2, updated_at: 1 },
+      { id: 3, name: 'Credit Card', is_liquid: true, description: '', is_archived: false, show_in_top_bar: false, account_type_id: 1, updated_at: 1 },
+    ];
+
+    const txs = [
+      makeTx({ account_id: 1, amount: 15000, category_id: 3, date: '2025-01-01' }),
+      makeTx({ account_id: 1, amount: -6000, category_id: 2, date: '2026-02-10' }),
+      makeTx({ account_id: 2, amount: 20000, category_id: 3, date: '2025-01-01' }),
+      makeTx({ account_id: 3, amount: -3000, category_id: 2, date: '2026-03-10' }),
+    ];
+
+    const summary = calculateLiquiditySummary(txs, accounts, categories);
+    // Checking = 9000, Credit Card = -3000 (both liquid => liquidNetWorth = 6000), Brokerage = 20000 (illiquid)
+    expect(summary.totalAssets).toBe(29000);
+    expect(summary.totalLiabilities).toBe(-3000);
+    expect(summary.liquidNetWorth).toBe(6000);
+    expect(summary.illiquidNetWorth).toBe(20000);
+    // Trailing 12M full months expenses = 9000 => avg 750/mo => runway = 6000 / 750 = 8 months
+    expect(summary.avgMonthlyExpenses12M).toBeCloseTo(750, 5);
+    expect(summary.emergencyRunwayMonths).toBeCloseTo(8, 5);
+  });
+
+  describe('computeNetWorthYAxisScale', () => {
+    it('keeps floor at 0 when there are no negative values', () => {
+      const scale = computeNetWorthYAxisScale(0, 650000);
+      expect(scale.domain).toEqual([0, 800000]);
+      expect(scale.ticks).toEqual([0, 200000, 400000, 600000, 800000]);
+    });
+
+    it('tightly bounds minimal negative liabilities instead of jumping to -200,000', () => {
+      const scale = computeNetWorthYAxisScale(-1200, 600000);
+      expect(scale.domain).toEqual([-2000, 600000]);
+      expect(scale.ticks).toEqual([0, 200000, 400000, 600000]);
+    });
+
+    it('includes a clean negative tick when liabilities are moderate', () => {
+      const scale = computeNetWorthYAxisScale(-90000, 600000);
+      expect(scale.domain).toEqual([-100000, 600000]);
+      expect(scale.ticks).toEqual([-100000, 0, 200000, 400000, 600000]);
+    });
+
+    it('uses a unified grid when liabilities are large relative to assets', () => {
+      const scale = computeNetWorthYAxisScale(-250000, 400000);
+      expect(scale.domain[0]).toBeLessThanOrEqual(-250000);
+      expect(scale.domain[1]).toBeGreaterThanOrEqual(400000);
+      expect(scale.ticks).toContain(0);
     });
   });
 });

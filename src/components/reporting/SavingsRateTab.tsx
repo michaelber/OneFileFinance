@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Bar, ComposedChart, Legend, Line } from 'recharts';
 import { format } from 'date-fns';
 import { cn } from '../../lib/utils';
+import { aggregateMonthlyByCategorySign } from '../../lib/reportingUtils';
 import { MetricCard } from './ReportingShared';
 import type { SavingsRateTabProps } from './types';
 
@@ -10,6 +11,9 @@ interface SavingsChartPoint {
   isYear: boolean;
   year: number;
   income: number;
+  regularIncome: number;
+  capitalGains: number;
+  severancePay: number;
   expenses: number;
   savingsRate: number;
 }
@@ -17,80 +21,44 @@ interface SavingsChartPoint {
 export function SavingsRateTab({ transactions, categories, metrics, formatRoundedAmount, compactView }: SavingsRateTabProps) {
   const [expandedSavingsYears, setExpandedSavingsYears] = useState<Record<number, boolean>>({});
 
-  const incomeExpenseData = useMemo((): { chartData: SavingsChartPoint[]; yearlyTableData: SavingsChartPoint[] } => {
+  const incomeExpenseData = useMemo((): {
+    chartData: SavingsChartPoint[];
+    yearlyTableData: SavingsChartPoint[];
+    hasCapitalGains: boolean;
+    hasSeverance: boolean;
+  } => {
     if (!transactions || transactions.length === 0) {
-      return { chartData: [], yearlyTableData: [] };
+      return { chartData: [], yearlyTableData: [], hasCapitalGains: false, hasSeverance: false };
     }
 
-    let validTxs = transactions;
-    if (categories) {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const futureExcludedCategoryIds = new Set(
-        categories
-          .filter(cat => cat.icon === 'CapitalGains' || cat.icon === 'SeverancePay')
-          .map(cat => cat.id)
-          .filter((id): id is number => id !== undefined)
-      );
-      const entirelyExcludedCategoryIds = new Set(
-        categories
-          .filter(cat => cat.icon === 'OpeningBalance')
-          .map(cat => cat.id)
-          .filter((id): id is number => id !== undefined)
-      );
-
-      validTxs = transactions.filter(t => {
-        if (t.category_id && entirelyExcludedCategoryIds.has(t.category_id)) {
-          return false;
-        }
-        if (t.category_id && futureExcludedCategoryIds.has(t.category_id) && t.date > todayStr) {
-          return false;
-        }
-        return true;
-      });
-    }
-
-    const yearlyCategoryTotals: Record<number, Record<number, number>> = {};
-    const monthlyCategoryTotals: Record<string, Record<number, number>> = {};
-
-    validTxs.forEach(t => {
-      if (!t.date) return;
-      const year = parseInt(t.date.substring(0, 4), 10);
-      const monthKey = t.date.substring(0, 7);
-      const catId = t.category_id || 0;
-
-      if (!yearlyCategoryTotals[year]) yearlyCategoryTotals[year] = {};
-      if (!monthlyCategoryTotals[monthKey]) monthlyCategoryTotals[monthKey] = {};
-
-      yearlyCategoryTotals[year][catId] = (yearlyCategoryTotals[year][catId] || 0) + t.amount;
-      monthlyCategoryTotals[monthKey][catId] = (monthlyCategoryTotals[monthKey][catId] || 0) + t.amount;
-    });
-
-    const yearlyTotals: Record<number, { income: number; expenses: number }> = {};
-    const monthlyTotals: Record<string, { income: number; expenses: number }> = {};
-
-    Object.entries(yearlyCategoryTotals).forEach(([yearStr, cats]) => {
-      const year = parseInt(yearStr, 10);
-      yearlyTotals[year] = { income: 0, expenses: 0 };
-      Object.values(cats).forEach(amount => {
-        if (amount > 0) yearlyTotals[year].income += amount;
-        else if (amount < 0) yearlyTotals[year].expenses += amount;
-      });
-    });
-
-    Object.entries(monthlyCategoryTotals).forEach(([monthKey, cats]) => {
-      monthlyTotals[monthKey] = { income: 0, expenses: 0 };
-      Object.values(cats).forEach(amount => {
-        if (amount > 0) monthlyTotals[monthKey].income += amount;
-        else if (amount < 0) monthlyTotals[monthKey].expenses += amount;
-      });
-    });
+    const { yearlyTotals, monthlyTotals } = aggregateMonthlyByCategorySign(transactions, categories, false);
+    const { yearlyTotals: noCapGainsYearly, monthlyTotals: noCapGainsMonthly } =
+      aggregateMonthlyByCategorySign(transactions, categories, false, ['CapitalGains']);
+    const { yearlyTotals: noSeveranceYearly, monthlyTotals: noSeveranceMonthly } =
+      aggregateMonthlyByCategorySign(transactions, categories, false, ['SeverancePay']);
 
     const years = Object.keys(yearlyTotals).map(Number).sort((a, b) => b - a);
     const chartData: SavingsChartPoint[] = [];
     const yearlyTableData: SavingsChartPoint[] = [];
+    let hasCapitalGains = false;
+    let hasSeverance = false;
+
+    const splitIncome = (total: number, withoutCapGains: number, withoutSeverance: number) => {
+      const capitalGains = Math.max(0, total - withoutCapGains);
+      const severancePay = Math.max(0, total - withoutSeverance);
+      const regularIncome = Math.max(0, total - capitalGains - severancePay);
+      if (capitalGains > 0.01) hasCapitalGains = true;
+      if (severancePay > 0.01) hasSeverance = true;
+      return { regularIncome, capitalGains, severancePay };
+    };
 
     years.forEach(year => {
       const { income, expenses } = yearlyTotals[year];
+      const { regularIncome, capitalGains, severancePay } = splitIncome(
+        income,
+        noCapGainsYearly[year]?.income || 0,
+        noSeveranceYearly[year]?.income || 0
+      );
       const savingsRate = income > 0 ? ((income + expenses) / income) * 100 : 0;
 
       const yearRow: SavingsChartPoint = {
@@ -98,6 +66,9 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
         isYear: true,
         year,
         income,
+        regularIncome,
+        capitalGains,
+        severancePay,
         expenses,
         savingsRate,
       };
@@ -112,6 +83,11 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
           if (!mData) continue;
 
           const { income: mIncome, expenses: mExpenses } = mData;
+          const mSplit = splitIncome(
+            mIncome,
+            noCapGainsMonthly[monthKey]?.income || 0,
+            noSeveranceMonthly[monthKey]?.income || 0
+          );
           const mSavingsRate = mIncome > 0 ? ((mIncome + mExpenses) / mIncome) * 100 : 0;
 
           chartData.push({
@@ -119,6 +95,9 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
             isYear: false,
             year,
             income: mIncome,
+            regularIncome: mSplit.regularIncome,
+            capitalGains: mSplit.capitalGains,
+            severancePay: mSplit.severancePay,
             expenses: mExpenses,
             savingsRate: mSavingsRate,
           });
@@ -126,11 +105,12 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
       }
     });
 
-    return { chartData, yearlyTableData };
+    return { chartData, yearlyTableData, hasCapitalGains, hasSeverance };
   }, [transactions, expandedSavingsYears, categories]);
 
   const chartSeries = incomeExpenseData.chartData;
   const tableYears = incomeExpenseData.yearlyTableData;
+  const { hasCapitalGains, hasSeverance } = incomeExpenseData;
 
   const handleBarClick = (data: { payload?: SavingsChartPoint }) => {
     const point = data?.payload;
@@ -158,8 +138,8 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
             <ComposedChart data={chartSeries} stackOffset="sign">
               <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
               <XAxis dataKey="date" stroke="#64748b" fontSize={12} />
-              <YAxis yAxisId="left" stroke="#64748b" fontSize={12} tickFormatter={(val: number) => formatRoundedAmount(val)} />
-              <YAxis yAxisId="right" orientation="right" stroke="#64748b" fontSize={12} tickFormatter={(val: number) => `${val}%`} />
+              <YAxis yAxisId="left" width="auto" stroke="#64748b" fontSize={12} tickFormatter={(val: number) => formatRoundedAmount(val)} />
+              <YAxis yAxisId="right" width="auto" orientation="right" stroke="#64748b" fontSize={12} tickFormatter={(val: number) => `${val}%`} />
               <Tooltip
                 formatter={(value, name) =>
                   name === 'Savings Rate' ? `${Number(value ?? 0).toFixed(1)}%` : formatRoundedAmount(Number(value ?? 0))
@@ -167,9 +147,15 @@ export function SavingsRateTab({ transactions, categories, metrics, formatRounde
                 contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }}
               />
               <Legend />
-              <Bar yAxisId="left" dataKey="income" stackId="a" fill="#10b981" name="Income" cursor="pointer" onClick={handleBarClick} />
-              <Bar yAxisId="left" dataKey="expenses" stackId="a" fill="#ef4444" name="Expenses" cursor="pointer" onClick={handleBarClick} />
-              <Line yAxisId="right" type="monotone" dataKey="savingsRate" stroke="#f59e0b" name="Savings Rate" strokeWidth={2} dot={false} />
+              <Bar yAxisId="left" dataKey="regularIncome" stackId="a" fill="#10b981" name="Income" cursor="pointer" onClick={handleBarClick} isAnimationActive={false} />
+              {hasCapitalGains && (
+                <Bar yAxisId="left" dataKey="capitalGains" stackId="a" fill="#047857" name="Capital Gains" cursor="pointer" onClick={handleBarClick} isAnimationActive={false} />
+              )}
+              {hasSeverance && (
+                <Bar yAxisId="left" dataKey="severancePay" stackId="a" fill="#4ade80" name="Severance Pay" cursor="pointer" onClick={handleBarClick} isAnimationActive={false} />
+              )}
+              <Bar yAxisId="left" dataKey="expenses" stackId="a" fill="#ef4444" name="Expenses" cursor="pointer" onClick={handleBarClick} isAnimationActive={false} />
+              <Line yAxisId="right" type="monotone" dataKey="savingsRate" stroke="#f59e0b" name="Savings Rate" strokeWidth={2} dot={false} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>

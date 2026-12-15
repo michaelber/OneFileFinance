@@ -31,6 +31,10 @@ export interface Account {
   eb_account_id?: string;
   eb_aspsp_name?: string;
   eb_aspsp_country?: string;
+  eb_consent_valid_until?: string;
+  eb_last_synced_at?: number;
+  eb_balance?: number;
+  eb_balance_updated_at?: number;
   updated_at: number;
 }
 

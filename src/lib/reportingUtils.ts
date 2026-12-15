@@ -1,7 +1,7 @@
 import { Transaction, Category, Account, AccountType } from '../db';
 import { parseISO, min, max, startOfYear, subDays, startOfMonth, subMonths, endOfMonth, startOfDay, endOfDay, isValid } from 'date-fns';
 
-const filterReportingTransactions = (transactions: Transaction[], categories?: Category[], excludeFuture: boolean = false): Transaction[] => {
+export const filterReportingTransactions = (transactions: Transaction[], categories?: Category[], excludeFuture: boolean = false): Transaction[] => {
   const todayStr = new Date().toISOString().split('T')[0];
   const futureExcludedCategoryIds = new Set(
     categories?.filter(cat => cat.icon === 'CapitalGains' || cat.icon === 'SeverancePay').map(cat => cat.id) || []
@@ -23,6 +23,78 @@ const filterReportingTransactions = (transactions: Transaction[], categories?: C
     return true;
   });
 };
+
+export interface CategorySignAggregation {
+  monthlyIncome: Record<string, number>;
+  monthlyExpenses: Record<string, number>;
+  yearlyTotals: Record<number, { income: number; expenses: number }>;
+  monthlyTotals: Record<string, { income: number; expenses: number }>;
+}
+
+/**
+ * Filters reporting transactions (excluding OpeningBalance and future CapitalGains/SeverancePay,
+ * plus any caller-specified category icons) and aggregates income/expenses per category sign
+ * at both monthly and yearly granularity.
+ */
+export function aggregateMonthlyByCategorySign(
+  transactions: Transaction[],
+  categories?: Category[],
+  excludeFuture: boolean = false,
+  excludeCategoryIcons: string[] = []
+): CategorySignAggregation {
+  const excludedCategoryIds = new Set(
+    excludeCategoryIcons.length > 0
+      ? categories?.filter(cat => cat.icon && excludeCategoryIcons.includes(cat.icon)).map(cat => cat.id) || []
+      : []
+  );
+  const validTxs = filterReportingTransactions(transactions, categories, excludeFuture).filter(
+    t => !(t.category_id && excludedCategoryIds.has(t.category_id))
+  );
+  const yearlyCategoryTotals: Record<number, Record<number, number>> = {};
+  const monthlyCategoryTotals: Record<string, Record<number, number>> = {};
+
+  validTxs.forEach(t => {
+    if (!t.date || !/^\d{4}-\d{2}-\d{2}/.test(t.date)) return;
+    const year = parseInt(t.date.substring(0, 4), 10);
+    const monthKey = t.date.substring(0, 7);
+    const catId = t.category_id || 0;
+
+    if (!yearlyCategoryTotals[year]) yearlyCategoryTotals[year] = {};
+    if (!monthlyCategoryTotals[monthKey]) monthlyCategoryTotals[monthKey] = {};
+
+    yearlyCategoryTotals[year][catId] = (yearlyCategoryTotals[year][catId] || 0) + t.amount;
+    monthlyCategoryTotals[monthKey][catId] = (monthlyCategoryTotals[monthKey][catId] || 0) + t.amount;
+  });
+
+  const yearlyTotals: Record<number, { income: number; expenses: number }> = {};
+  const monthlyTotals: Record<string, { income: number; expenses: number }> = {};
+  const monthlyIncome: Record<string, number> = {};
+  const monthlyExpenses: Record<string, number> = {};
+
+  Object.entries(yearlyCategoryTotals).forEach(([yearStr, cats]) => {
+    const year = parseInt(yearStr, 10);
+    yearlyTotals[year] = { income: 0, expenses: 0 };
+    Object.values(cats).forEach(amount => {
+      if (amount > 0) yearlyTotals[year].income += amount;
+      else if (amount < 0) yearlyTotals[year].expenses += amount;
+    });
+  });
+
+  Object.entries(monthlyCategoryTotals).forEach(([monthKey, cats]) => {
+    monthlyTotals[monthKey] = { income: 0, expenses: 0 };
+    Object.values(cats).forEach(amount => {
+      if (amount > 0) {
+        monthlyTotals[monthKey].income += amount;
+        monthlyIncome[monthKey] = (monthlyIncome[monthKey] || 0) + amount;
+      } else if (amount < 0) {
+        monthlyTotals[monthKey].expenses += amount;
+        monthlyExpenses[monthKey] = (monthlyExpenses[monthKey] || 0) + Math.abs(amount);
+      }
+    });
+  });
+
+  return { monthlyIncome, monthlyExpenses, yearlyTotals, monthlyTotals };
+}
 
 export const calculateCumulativeSum = (transactions: Transaction[], date: Date): number => {
   return transactions
@@ -193,6 +265,85 @@ export const calculateFinancialFreedomYears = (transactions: Transaction[], cate
   return netWorth / (-expensesLast12FullMonths);
 };
 
+export interface LiquiditySummary {
+  totalAssets: number;
+  totalLiabilities: number; // <= 0
+  liquidNetWorth: number;
+  illiquidNetWorth: number;
+  avgMonthlyExpenses12M: number;
+  emergencyRunwayMonths: number | null;
+}
+
+/**
+ * Computes Assets vs. Liabilities, Liquid vs. Illiquid Net Worth (using `Account.is_liquid`),
+ * and Emergency Fund Runway in months based on trailing 12 full months of expenses.
+ */
+export function calculateLiquiditySummary(
+  transactions: Transaction[],
+  accounts?: Account[],
+  categories?: Category[]
+): LiquiditySummary {
+  const accountBalances = new Map<number, number>();
+  transactions.forEach(t => {
+    accountBalances.set(t.account_id, (accountBalances.get(t.account_id) || 0) + t.amount);
+  });
+
+  const liquidAccountIds = new Set<number>();
+  accounts?.forEach(acc => {
+    if (acc.id !== undefined && acc.is_liquid) {
+      liquidAccountIds.add(acc.id);
+    }
+  });
+
+  let totalAssets = 0;
+  let totalLiabilities = 0;
+  let liquidNetWorth = 0;
+  let illiquidNetWorth = 0;
+
+  accountBalances.forEach((bal, accId) => {
+    if (bal >= 0) totalAssets += bal;
+    else totalLiabilities += bal;
+
+    if (liquidAccountIds.has(accId)) {
+      liquidNetWorth += bal;
+    } else {
+      illiquidNetWorth += bal;
+    }
+  });
+
+  const today = new Date();
+  const end = endOfMonth(subMonths(today, 1));
+  const start = startOfMonth(subMonths(today, 13));
+  const validTxs = filterReportingTransactions(transactions, categories, false);
+  const last12MonthsTxs = validTxs.filter(t => {
+    const date = parseISO(t.date);
+    return isValid(date) && date >= start && date <= end;
+  });
+
+  const categoryTotals: Record<number, number> = {};
+  last12MonthsTxs.forEach(t => {
+    const catId = t.category_id || 0;
+    categoryTotals[catId] = (categoryTotals[catId] || 0) + t.amount;
+  });
+
+  const expenses12M = Object.values(categoryTotals)
+    .filter(total => total < 0)
+    .reduce((sum, total) => sum + Math.abs(total), 0);
+
+  const avgMonthlyExpenses12M = expenses12M / 12;
+  const emergencyRunwayMonths =
+    avgMonthlyExpenses12M > 0 ? Math.max(0, liquidNetWorth / avgMonthlyExpenses12M) : null;
+
+  return {
+    totalAssets,
+    totalLiabilities,
+    liquidNetWorth,
+    illiquidNetWorth,
+    avgMonthlyExpenses12M,
+    emergencyRunwayMonths,
+  };
+}
+
 const LEADING_PROCESSOR_PREFIX_RE = /^(?:paypal\s*\*+|pp\s*\*+|sp\s*\*+|sq\s*\*+|tst\s*\*+|stripe\s*\*+|sumup\s*\*+|zettle[_*\s]+|iz\s*\*+|klarna\s*\*+|sepa[\s-]+lastschrift|sepa[\s-]+ueberweisung|sepa[\s-]+überweisung|sepa[\s-]+direct[\s-]+debit|lastschrift|kartenzahlung|ec-karte|debit\s+card|card\s+purchase|pos\s+purchase|visa\s+purchase|mastercard\s+purchase)\s*[-:*]?\s*/i;
 const LEADING_STOP_WORDS = new Set(['the', 'a', 'an', 'der', 'die', 'das', 'fa', 'firma', 'hr', 'dr', 'www']);
 const TRAILING_NOISE_WORDS = new Set(['gmbh', 'ag', 'inc', 'llc', 'ltd', 'kg', 'ug', 'ohg', 'co', 'corp', 'sa', 'bv', 'plc', 'mbh', 'kgaa', 'filiale', 'store']);
@@ -281,4 +432,58 @@ export function extractDescriptionGroup(description?: string | null): { key: str
     .join(' ');
 
   return { key, label };
+}
+
+function ceilToNiceNumber(absValue: number): number {
+  if (absValue <= 0) return 0;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(absValue)));
+  const fraction = absValue / magnitude;
+  if (fraction <= 1) return magnitude;
+  if (fraction <= 2) return 2 * magnitude;
+  if (fraction <= 2.5) return 2.5 * magnitude;
+  if (fraction <= 5) return 5 * magnitude;
+  return 10 * magnitude;
+}
+
+/**
+ * Computes a clean Y-axis domain and tick values for the Net Worth chart.
+ * Keeps minimal negative liabilities tightly bounded near 0 instead of expanding
+ * the axis down by a full major positive tick step (e.g. -200,000).
+ */
+export function computeNetWorthYAxisScale(
+  minVal: number,
+  maxVal: number
+): { domain: [number, number]; ticks: number[] } {
+  const safeMin = Math.min(0, minVal);
+  const safeMax = Math.max(0, maxVal);
+  const cleanNum = (n: number) => (Object.is(n, -0) ? 0 : Number(n.toPrecision(12)));
+
+  if (safeMin === 0 && safeMax === 0) {
+    return { domain: [0, 100], ticks: [0] };
+  }
+
+  if (safeMin === 0 || (safeMax > 0 && Math.abs(safeMin) < safeMax * 0.35)) {
+    const step = ceilToNiceNumber(safeMax / 4);
+    const positiveCount = Math.max(1, Math.ceil(safeMax / step));
+    const yMax = cleanNum(positiveCount * step);
+    const positiveTicks = Array.from({ length: positiveCount + 1 }, (_, i) => cleanNum(i * step));
+
+    if (safeMin === 0) {
+      return { domain: [0, yMax], ticks: positiveTicks };
+    }
+
+    const yMin = cleanNum(-ceilToNiceNumber(Math.abs(safeMin)));
+    const totalSpan = yMax - yMin;
+    const ticks = totalSpan > 0 && Math.abs(yMin) / totalSpan >= 0.12 ? [yMin, ...positiveTicks] : positiveTicks;
+    return { domain: [yMin, yMax], ticks };
+  }
+
+  const totalRange = safeMax - safeMin;
+  const step = ceilToNiceNumber(totalRange / 5);
+  const negCount = Math.ceil(Math.abs(safeMin) / step);
+  const posCount = safeMax > 0 ? Math.ceil(safeMax / step) : 0;
+  const yMin = cleanNum(-negCount * step);
+  const yMax = cleanNum(posCount * step);
+  const ticks = Array.from({ length: negCount + posCount + 1 }, (_, i) => cleanNum((i - negCount) * step));
+  return { domain: [yMin, yMax], ticks };
 }

@@ -32,6 +32,8 @@ export type AmountFormatter = (amount: number, hideZero?: boolean) => string;
 
 export interface NetWorthTabProps {
   transactions: Transaction[];
+  accounts?: Account[];
+  categories?: Category[];
   metrics: ReportingMetrics;
   formatRoundedAmount: AmountFormatter;
 }
