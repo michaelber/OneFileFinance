@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { TrendingUp, Tag, ListFilter, PiggyBank, Wallet, Compass } from 'lucide-react';
 import { db, type Transaction } from '../db';
+import { TabNav, type TabNavItem } from './TabNav';
 import { 
   calculateNetWorth, 
   calculateNetWorthYTD, 
@@ -109,6 +111,15 @@ export function ReportingView({
     };
   }, [transactions, categories]);
 
+  const tabs: TabNavItem<ReportTabId>[] = [
+    { id: 'netWorth', label: 'Net Worth', icon: TrendingUp },
+    { id: 'categories', label: 'Categories', icon: Tag },
+    { id: 'categoryDetails', label: 'Categories details', icon: ListFilter },
+    { id: 'savingsRate', label: 'Savings Rate', icon: PiggyBank },
+    { id: 'accounts', label: 'Accounts', icon: Wallet },
+    { id: 'forecast', label: 'Forecast', icon: Compass },
+  ];
+
   if (!transactions || !metrics) return <div className="p-8">Loading...</div>;
 
   return (
@@ -118,44 +129,7 @@ export function ReportingView({
       </header>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 mb-6 overflow-x-auto">
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'netWorth' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('netWorth')}
-        >
-          Net Worth
-        </button>
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'categories' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('categories')}
-        >
-          Categories
-        </button>
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'categoryDetails' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('categoryDetails')}
-        >
-          Categories details
-        </button>
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'savingsRate' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('savingsRate')}
-        >
-          Savings Rate
-        </button>
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'accounts' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('accounts')}
-        >
-          Accounts
-        </button>
-        <button
-          className={`px-4 py-2 font-medium text-sm whitespace-nowrap ${activeTab === 'forecast' ? 'border-b-2 border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
-          onClick={() => setActiveTab('forecast')}
-        >
-          Forecast
-        </button>
-      </div>
+      <TabNav tabs={tabs} activeTab={activeTab} onTabChange={setActiveTab} />
 
       {activeTab === 'netWorth' && (
         <NetWorthTab 

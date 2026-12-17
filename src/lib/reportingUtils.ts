@@ -1,5 +1,5 @@
 import { Transaction, Category, Account, AccountType } from '../db';
-import { parseISO, min, max, startOfYear, subDays, startOfMonth, subMonths, endOfMonth, startOfDay, endOfDay, isValid } from 'date-fns';
+import { parseISO, min, max, startOfYear, subDays, startOfMonth, subMonths, endOfMonth, startOfDay, endOfDay, isValid, format } from 'date-fns';
 
 export const filterReportingTransactions = (transactions: Transaction[], categories?: Category[], excludeFuture: boolean = false): Transaction[] => {
   const todayStr = new Date().toISOString().split('T')[0];
@@ -94,6 +94,120 @@ export function aggregateMonthlyByCategorySign(
   });
 
   return { monthlyIncome, monthlyExpenses, yearlyTotals, monthlyTotals };
+}
+
+export interface SavingsRatePoint {
+  key: string;
+  date: string;
+  shortLabel: string;
+  isYear: boolean;
+  year: number;
+  month?: number;
+  income: number;
+  regularIncome: number;
+  capitalGains: number;
+  severancePay: number;
+  expenses: number;
+  savingsRate: number | null;
+}
+
+export interface SavingsRateSeriesResult {
+  series: SavingsRatePoint[];
+  hasCapitalGains: boolean;
+  hasSeverance: boolean;
+}
+
+/**
+ * Builds the combined yearly/monthly series for the Savings Rate chart and Yearly Overview table.
+ * Future transactions are excluded, years and expanded months sort descending, and savingsRate is
+ * null when income is zero or negative.
+ */
+export function buildSavingsRateSeries(
+  transactions: Transaction[],
+  categories: Category[] | undefined,
+  expandedYears: Record<number, boolean>
+): SavingsRateSeriesResult {
+  if (!transactions || transactions.length === 0) {
+    return { series: [], hasCapitalGains: false, hasSeverance: false };
+  }
+
+  const { yearlyTotals, monthlyTotals } = aggregateMonthlyByCategorySign(transactions, categories, true);
+  const { yearlyTotals: noCapGainsYearly, monthlyTotals: noCapGainsMonthly } =
+    aggregateMonthlyByCategorySign(transactions, categories, true, ['CapitalGains']);
+  const { yearlyTotals: noSeveranceYearly, monthlyTotals: noSeveranceMonthly } =
+    aggregateMonthlyByCategorySign(transactions, categories, true, ['SeverancePay']);
+
+  const years = Object.keys(yearlyTotals).map(Number).sort((a, b) => b - a);
+  const series: SavingsRatePoint[] = [];
+  let hasCapitalGains = false;
+  let hasSeverance = false;
+
+  const splitIncome = (total: number, withoutCapGains: number, withoutSeverance: number) => {
+    const capitalGains = Math.max(0, total - withoutCapGains);
+    const severancePay = Math.max(0, total - withoutSeverance);
+    const regularIncome = Math.max(0, total - capitalGains - severancePay);
+    if (capitalGains > 0.01) hasCapitalGains = true;
+    if (severancePay > 0.01) hasSeverance = true;
+    return { regularIncome, capitalGains, severancePay };
+  };
+
+  years.forEach(year => {
+    const { income, expenses } = yearlyTotals[year];
+    const { regularIncome, capitalGains, severancePay } = splitIncome(
+      income,
+      noCapGainsYearly[year]?.income || 0,
+      noSeveranceYearly[year]?.income || 0
+    );
+    const savingsRate = income > 0 ? ((income + expenses) / income) * 100 : null;
+
+    series.push({
+      key: `${year}`,
+      date: year.toString(),
+      shortLabel: year.toString(),
+      isYear: true,
+      year,
+      income,
+      regularIncome,
+      capitalGains,
+      severancePay,
+      expenses,
+      savingsRate,
+    });
+
+    if (expandedYears[year]) {
+      for (let month = 11; month >= 0; month--) {
+        const monthStr = (month + 1).toString().padStart(2, '0');
+        const monthKey = `${year}-${monthStr}`;
+        const mData = monthlyTotals[monthKey];
+        if (!mData) continue;
+
+        const { income: mIncome, expenses: mExpenses } = mData;
+        const mSplit = splitIncome(
+          mIncome,
+          noCapGainsMonthly[monthKey]?.income || 0,
+          noSeveranceMonthly[monthKey]?.income || 0
+        );
+        const mSavingsRate = mIncome > 0 ? ((mIncome + mExpenses) / mIncome) * 100 : null;
+
+        series.push({
+          key: monthKey,
+          date: format(new Date(year, month), 'MMM yyyy'),
+          shortLabel: format(new Date(year, month), 'MMM'),
+          isYear: false,
+          year,
+          month,
+          income: mIncome,
+          regularIncome: mSplit.regularIncome,
+          capitalGains: mSplit.capitalGains,
+          severancePay: mSplit.severancePay,
+          expenses: mExpenses,
+          savingsRate: mSavingsRate,
+        });
+      }
+    }
+  });
+
+  return { series, hasCapitalGains, hasSeverance };
 }
 
 export const calculateCumulativeSum = (transactions: Transaction[], date: Date): number => {

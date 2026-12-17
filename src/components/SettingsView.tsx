@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Wallet, Tag, Zap, Eye, Download, Landmark, LayoutDashboard } from 'lucide-react';
-import { cn } from '../lib/utils';
+import { TabNav, type TabNavItem } from './TabNav';
 import { AccountTable } from './settings/AccountTable';
 import { AccountTypeTable } from './settings/AccountTypeTable';
 import { CategoryTable } from './settings/CategoryTable';
@@ -36,10 +36,10 @@ export function SettingsView({
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  const tabs: { id: SettingsTabId; label: string; icon: typeof Wallet }[] = [
+  const tabs: TabNavItem<SettingsTabId>[] = [
     { id: 'accounts', label: 'Accounts', icon: Wallet },
     { id: 'categories', label: 'Categories', icon: Tag },
-    { id: 'automation', label: 'Automation', icon: Zap },
+    { id: 'automation', label: 'Auto-Categorization', icon: Zap },
     { id: 'ui', label: 'UI / Display', icon: Eye },
     { id: 'data', label: 'Data Management', icon: Download },
     { id: 'banking', label: 'Banking API', icon: Landmark },
@@ -47,23 +47,7 @@ export function SettingsView({
 
   return (
     <div className="max-w-6xl mx-auto py-8 px-6">
-      <div className="flex gap-1 mb-8 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl w-fit overflow-x-auto no-scrollbar">
-        {tabs.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={cn(
-              "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap",
-              activeTab === tab.id
-                ? "bg-white dark:bg-slate-800 text-accent shadow-sm"
-                : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50"
-            )}
-          >
-            <tab.icon className="w-4 h-4" />
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      <TabNav tabs={tabs} activeTab={activeTab} onTabChange={setActiveTab} className="mb-8" />
 
       <div className="space-y-8">
         {activeTab === 'accounts' && (

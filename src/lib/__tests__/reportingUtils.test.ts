@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Category, Transaction } from '../../db';
 import {
   aggregateMonthlyByCategorySign,
+  buildSavingsRateSeries,
   calculateAverages,
   calculateCapitalGains,
   calculateCumulativeSum,
@@ -209,6 +210,47 @@ describe('reportingUtils', () => {
       expect(scale.domain[0]).toBeLessThanOrEqual(-250000);
       expect(scale.domain[1]).toBeGreaterThanOrEqual(400000);
       expect(scale.ticks).toContain(0);
+    });
+  });
+
+  describe('buildSavingsRateSeries', () => {
+    it('excludes future transactions, handles zero-income months with null rate, splits income, and sorts expanded months descending', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+
+      const txs = [
+        makeTx({ amount: 2000, category_id: 1, date: '2025-02-10' }),
+        makeTx({ amount: -500, category_id: 2, date: '2025-02-15' }),
+        makeTx({ amount: 500, category_id: 4, date: '2025-11-10' }), // CapitalGains
+        makeTx({ amount: -300, category_id: 2, date: '2025-12-05' }), // Expenses only -> 0 income
+        makeTx({ amount: 3000, category_id: 1, date: '2026-03-01' }),
+        makeTx({ amount: 1500, category_id: 5, date: '2026-03-10' }), // SeverancePay
+        makeTx({ amount: 9000, category_id: 1, date: '2026-09-01' }), // Future -> excluded
+      ];
+
+      const { series, hasCapitalGains, hasSeverance } = buildSavingsRateSeries(txs, categories, { 2025: true });
+
+      expect(hasCapitalGains).toBe(true);
+      expect(hasSeverance).toBe(true);
+
+      // Years descending (2026, 2025), with 2025 expanded months descending (Dec -> Nov -> Feb)
+      expect(series.map(p => p.key)).toEqual(['2026', '2025', '2025-12', '2025-11', '2025-02']);
+
+      // 2026 excludes future 9000 tx
+      expect(series[0].income).toBe(4500);
+      expect(series[0].regularIncome).toBe(3000);
+      expect(series[0].severancePay).toBe(1500);
+      expect(series[0].capitalGains).toBe(0);
+
+      // 2025-12 has expenses only -> savingsRate is null instead of 0.0%
+      expect(series[2].income).toBe(0);
+      expect(series[2].expenses).toBe(-300);
+      expect(series[2].savingsRate).toBeNull();
+
+      // 2025-11 has CapitalGains only -> 100% savings rate
+      expect(series[3].capitalGains).toBe(500);
+      expect(series[3].regularIncome).toBe(0);
+      expect(series[3].savingsRate).toBeCloseTo(100, 5);
     });
   });
 });
